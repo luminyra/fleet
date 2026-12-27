@@ -1,0 +1,152 @@
+package cluster
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/luminyra/crew"
+	"github.com/luminyra/fleet/internal/core"
+	"github.com/luminyra/fleet/internal/identity"
+	"github.com/luminyra/seal"
+)
+
+// Run connects outbound only. The caller's start validates the worker's
+// own workspace boundary before invoking the local or sandbox runner.
+func Run(ctx context.Context, baseURL, token string, node core.Node, start core.Start) error {
+	if !identity.Endpoint(baseURL) {
+		return errors.New("Crew endpoint requires HTTPS or loopback HTTP")
+	}
+	if node.Capacity < 1 || node.Capacity > 256 || len(node.Models) == 0 || start == nil {
+		return errors.New("invalid worker configuration")
+	}
+	source, err := identity.Worker(token)
+	if err != nil {
+		return err
+	}
+	client := &http.Client{Transport: &seal.Transport{Source: source}, Timeout: 6 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	defer client.CloseIdleConnections()
+	w := crew.Worker{URL: strings.TrimSuffix(baseURL, "/"), Info: node, Client: client, Concurrency: node.Capacity,
+		Header: make(http.Header), DrainTimeout: 14 * time.Second}
+	w.Handler = func(jobCtx context.Context, job *crew.Job) (any, error) {
+		var l launch
+		if job.Kind != kind || job.Decode(&l) != nil || !supports(node, l.ID, l.Config) {
+			return nil, errors.New("unsupported agent")
+		}
+		lifetime, cancel := context.WithCancel(jobCtx)
+		defer cancel()
+		stop := context.AfterFunc(ctx, cancel)
+		defer stop()
+		return nil, serve(lifetime, &w, job, l, start)
+	}
+	return w.Run(ctx)
+}
+
+func serve(ctx context.Context, w *crew.Worker, job *crew.Job, l launch, start core.Start) error {
+	// Keep draining output until Wait returns, including sandbox cleanup on
+	// both stop and unexpected exit. A broken transport cancels and stops the
+	// child instead of allowing a disconnected agent to keep running.
+	events := make(chan core.Event, 128)
+	drop, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancel()
+	proc, err := start(l.ID, l.Config, func(e core.Event) {
+		if len(e.Text) > 16<<10 {
+			e.Text = e.Text[:16<<10] + "…"
+		}
+		select {
+		case events <- e:
+		case <-drop.Done():
+		}
+	})
+	if err != nil {
+		return errors.New("worker could not start agent")
+	}
+	exited := make(chan struct{})
+	var exitErr error
+	go func() { exitErr = proc.Wait(); close(exited) }()
+	defer func() {
+		cancel()
+		select {
+		case <-exited:
+			return
+		default:
+		}
+		_ = proc.Stop()
+		<-exited
+	}()
+	var next time.Time
+	stopping := false
+	for ctx.Err() == nil {
+		in := report{ID: job.ID, Delivery: job.Delivery, PID: proc.PID()}
+		select {
+		case <-exited:
+			in.Flush = true
+		default:
+		}
+		if !in.Flush && !stopping && time.Now().After(next) {
+			if sample, err := proc.Sample(); err == nil {
+				in.Sample = &sample
+			}
+			next = time.Now().Add(2 * time.Second)
+		}
+		for n := min(len(events), 16); n > 0; n-- {
+			in.Events = append(in.Events, <-events)
+		}
+		cmd, err := exchange(ctx, w, in)
+		if err != nil {
+			return errLost
+		}
+		if in.Flush {
+			if len(events) > 0 {
+				continue
+			}
+			if stopping && exitErr == nil {
+				return nil
+			}
+			return errLost
+		}
+		switch cmd.Op {
+		case "prompt":
+			err = proc.Prompt(cmd.Text)
+		case "abort":
+			err = proc.Abort()
+		case "stop":
+			if proc.Stop() != nil {
+				return errLost
+			}
+			stopping = true
+		}
+		if err != nil {
+			return errors.New("worker could not deliver input")
+		}
+	}
+	return errLost
+}
+
+func exchange(ctx context.Context, w *crew.Worker, in report) (instruction, error) {
+	var cmd instruction
+	b, err := json.Marshal(in)
+	if err != nil {
+		return cmd, err
+	}
+	req, err := http.NewRequestWithContext(ctx, "POST", w.URL+"/v1/exchange", bytes.NewReader(b))
+	if err != nil {
+		return cmd, err
+	}
+	req.Header = w.Header.Clone()
+	req.Header.Set("Content-Type", "application/json")
+	res, err := w.Client.Do(req)
+	if err != nil {
+		return cmd, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		return cmd, errLost
+	}
+	err = json.NewDecoder(res.Body).Decode(&cmd)
+	return cmd, err
+}

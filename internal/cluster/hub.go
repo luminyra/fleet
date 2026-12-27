@@ -1,0 +1,234 @@
+// Package cluster dispatches one non-replayable Crew job per remote process.
+// Crew owns delivery, fencing and interruption. During the job, a worker polls
+// exchange for interactive input, so prompts never enter the command store.
+package cluster
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"regexp"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/luminyra/codec/json"
+	"github.com/luminyra/crew"
+	"github.com/luminyra/fleet/internal/core"
+	"github.com/luminyra/tide"
+)
+
+const kind = "fleet.agent"
+const timeout = 10 * time.Second
+
+// ErrUnavailable indicates that the requested placement cannot currently be satisfied.
+var ErrUnavailable = errors.New("no online worker with matching model, template and capacity")
+
+var validID = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+var errLost = errors.New("remote process unavailable")
+
+type Hub struct {
+	http.Handler
+	crew    *crew.Hub
+	history history
+	storage *postgres
+	mu      sync.Mutex
+	active  map[string]*remote
+	ids     []string
+	closed  atomic.Bool
+	cancel  context.CancelFunc
+	wg      sync.WaitGroup
+}
+
+func New(tokens map[string]string) (*Hub, error) {
+	return newHub(context.Background(), tokens, nil)
+}
+
+func newHub(startup context.Context, tokens map[string]string, storage *postgres) (*Hub, error) {
+	h := &Hub{active: make(map[string]*remote), storage: storage}
+	identify, err := workerAuth(tokens)
+	if err != nil {
+		return nil, err
+	}
+	for id := range tokens {
+		if !validID.MatchString(id) || id == "local" || id == "auto" {
+			return nil, errors.New("invalid worker ID or missing, short or duplicated worker token")
+		}
+		h.ids = append(h.ids, id)
+	}
+	slices.Sort(h.ids)
+	var processes tide.Store
+	var executors crew.Store
+	if storage == nil {
+		processes, executors = tide.NewMemoryStore(), crew.NewMemoryStore()
+	} else {
+		processes, executors = storage.processes, storage.executors
+	}
+	engine, err := tide.New(processes, tide.Config{Observe: h.history.observe})
+	if err != nil {
+		return nil, err
+	}
+	h.crew, err = crew.New(crew.Config{
+		Engine: engine, Store: executors,
+		Kinds:       []crew.Kind{{Name: kind, Expiry: timeout}},
+		MaxPollWait: 2 * time.Second, HeartbeatTimeout: 8 * time.Second,
+		LeaseTTL: leaseTTL, AckTimeout: 4 * time.Second,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if storage != nil {
+		if err := storage.recover(startup, h.crew); err != nil || !h.Healthy(startup) {
+			return nil, errors.New("cannot initialize or reconcile the Fleet PostgreSQL tables")
+		}
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/", h.crew.Handler(crew.HandlerConfig{Identify: identify, NoWebSocket: true, MaxBodyBytes: 128 << 10}))
+	mux.HandleFunc("POST /v1/exchange", func(w http.ResponseWriter, r *http.Request) {
+		id, err := identify(r)
+		if err != nil {
+			w.WriteHeader(401)
+			return
+		}
+		h.exchange(w, r, id)
+	})
+	h.Handler = mux
+	ctx, cancel := context.WithCancel(context.Background())
+	h.cancel = cancel
+	h.wg.Go(func() {
+		ticker := time.NewTicker(sweepInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if storage != nil && ctx.Err() == nil && !storage.pingOwner(ctx) {
+					if ctx.Err() != nil {
+						return
+					}
+					h.closed.Store(true)
+					slog.Error("Fleet lost the PostgreSQL ownership lock; restart the control plane")
+					_ = storage.pool.Close()
+					return
+				}
+				sweep, stop := context.WithTimeout(ctx, 4*time.Second)
+				_, err := engine.Sweep(sweep)
+				stop()
+				if err != nil && ctx.Err() == nil {
+					slog.Error("Crew lease sweep failed")
+				}
+			}
+		}
+	})
+	return h, nil
+}
+
+// Close follows manager shutdown, while the HTTP endpoint is still reachable.
+func (h *Hub) Close() error {
+	h.mu.Lock()
+	h.closed.Store(true)
+	for _, p := range h.active {
+		p.cancel()
+	}
+	h.mu.Unlock()
+	h.cancel()
+	h.wg.Wait()
+	if h.storage != nil {
+		return h.storage.close()
+	}
+	return nil
+}
+
+func (h *Hub) Nodes() []core.Node {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.nodes()
+}
+
+func (h *Hub) nodes() []core.Node {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	nodes := make([]core.Node, 0, len(h.ids))
+	for _, id := range h.ids {
+		n := core.Node{ID: id}
+		ex, err := h.crew.Executor(ctx, id)
+		if err == nil && json.Unmarshal(ex.Info, &n) == nil {
+			n.Online = ex.Online && !ex.Draining && n.Capacity > 0 && n.Capacity <= 256
+			n.LastSeen = ex.Seen
+		} else {
+			n = core.Node{}
+		}
+		n.ID = id
+		n.Active = 0
+		for _, p := range h.active {
+			if p.node == id {
+				n.Active++
+			}
+		}
+		nodes = append(nodes, n)
+	}
+	return nodes
+}
+
+func supports(n core.Node, id string, c core.Config) bool {
+	if c.BerthMachineID != "" && n.BerthBindings[id] != c.BerthMachineID {
+		return false
+	}
+	return slices.Contains(n.Models, c.Model) && (c.Template == "" || slices.Contains(n.Templates, c.Template))
+}
+
+type launch struct {
+	ID     string
+	Config core.Config
+}
+
+func (h *Hub) reserve(id string, c core.Config, emit func(core.Event)) (*remote, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.Healthy(context.Background()) {
+		return nil, ErrUnavailable
+	}
+	var chosen core.Node
+	for _, n := range h.nodes() {
+		if !n.Online || n.Active >= n.Capacity || (c.Node != "auto" && c.Node != n.ID) || !supports(n, id, c) {
+			continue
+		}
+		if chosen.ID == "" || n.Active*chosen.Capacity < chosen.Active*n.Capacity {
+			chosen = n
+		}
+	}
+	if chosen.ID == "" {
+		return nil, ErrUnavailable
+	}
+	c.Node = chosen.ID
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd, err := h.crew.Enqueue(ctx, crew.Enqueue{Kind: kind, Executor: chosen.ID, Payload: launch{id, c}})
+	if err != nil {
+		return nil, errors.New("Crew could not enqueue the agent")
+	}
+	p := &remote{hub: h, id: cmd.ID, node: chosen.ID, emit: emit, ready: make(chan struct{}), done: make(chan struct{}), input: make(chan instruction), seen: time.Now()}
+	h.active[p.id] = p
+	h.wg.Go(p.watch)
+	return p, nil
+}
+
+func (h *Hub) Start(id string, c core.Config, emit func(core.Event)) (core.Process, error) {
+	p, err := h.reserve(id, c, emit)
+	if err != nil {
+		return nil, err
+	}
+	emit(core.Event{Type: "node.assigned", AssignedNode: p.node})
+	select {
+	case <-p.ready:
+		return p, nil
+	case <-p.done:
+		return nil, errLost
+	case <-time.After(timeout):
+		p.cancel()
+		return nil, errors.New("worker startup timed out")
+	}
+}

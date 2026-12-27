@@ -1,0 +1,151 @@
+//go:build integration
+
+package cluster
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/luminyra/cask/casktest"
+	"github.com/luminyra/crew"
+	"github.com/luminyra/fleet/internal/core"
+)
+
+// The dedicated test database must never be shared with a running Fleet.
+// Each run gets a private schema and drops only that schema.
+func TestPostgresRestart(t *testing.T) {
+	dsn := testSchema(t)
+	ctx := t.Context()
+	tokens := map[string]string{"east": strings.Repeat("e", 32)}
+	open := func() *Hub {
+		t.Helper()
+		h, err := NewPostgres(ctx, tokens, dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	first := open()
+	defer first.Close()
+	aborted, stop := context.WithCancel(ctx)
+	stop()
+	if first.Healthy(aborted) || !first.Healthy(ctx) {
+		t.Fatal("probe cancellation should leave a usable owner")
+	}
+
+	if other, err := NewPostgres(ctx, tokens, dsn); err == nil {
+		other.Close()
+		t.Fatal("simultaneous owner accepted")
+	}
+	meta, _ := json.Marshal(core.Node{Capacity: 1, Models: []string{"test"}})
+	session, err := first.crew.Open(ctx, "east", crew.Open{Info: meta})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a crash by driving the persistent Crew layer directly,
+	// leaving no in-memory supervisor to cancel these on close.
+	var ids []string
+	for i := range 4 {
+		cmd, err := first.crew.Enqueue(ctx, crew.Enqueue{Kind: kind, Executor: "east", Payload: launch{ID: "demo", Config: core.Config{Model: "test"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, cmd.ID)
+		if i == 3 {
+			break
+		}
+		batch, err := first.crew.Poll(ctx, session.Session, 1, 0)
+		if err != nil || len(batch.Commands) != 1 {
+			t.Fatalf("poll %d: %v", i, err)
+		}
+		got := batch.Commands[0]
+		ref := crew.Ref{Kind: got.Kind, ID: got.ID, Delivery: got.Delivery}
+		switch i {
+		case 0:
+			_, err = first.crew.Finish(ctx, session.Session, ref, crew.Result{ID: "receipt", State: crew.Succeeded, Output: []byte(`{"ok":true}`)})
+		case 1:
+			_, err = first.crew.Ack(ctx, session.Session, ref)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if first.Healthy(ctx) {
+		t.Fatal("closed coordinator reports healthy")
+	}
+	second := open()
+	defer second.Close()
+	if nodes := second.Nodes(); len(nodes) != 1 || nodes[0].Online || nodes[0].Capacity != 1 || nodes[0].Active != 0 {
+		t.Fatalf("old session was not fenced: %+v", nodes)
+	}
+	for i, id := range ids {
+		c, err := second.crew.Get(ctx, kind, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			if c.State != crew.Succeeded || string(c.Output) != `{"ok":true}` {
+				t.Fatalf("lost result: %+v", c)
+			}
+		} else if c.State != crew.Canceled {
+			t.Fatalf("state %s survived restart", c.State)
+		}
+	}
+	reopened, err := second.crew.Open(ctx, "east", crew.Open{Info: meta})
+	if err != nil || reopened.Session.Generation <= session.Session.Generation {
+		t.Fatalf("invalid reconnect generation: %v", err)
+	}
+	if _, err := second.crew.Heartbeat(ctx, session.Session); !errors.Is(err, crew.ErrStaleSession) {
+		t.Fatal("stale session accepted")
+	}
+	if batch, err := second.crew.Poll(ctx, reopened.Session, 1, 0); err != nil || len(batch.Commands) > 0 {
+		t.Fatalf("unexpected replay: %v", err)
+	}
+	if !second.Healthy(ctx) {
+		t.Fatal("live coordinator reports unhealthy")
+	}
+	var terminated bool
+	if err := second.storage.pool.QueryRowContext(ctx, "SELECT pg_terminate_backend($1)", second.storage.ownerPID).Scan(&terminated); err != nil || !terminated {
+		t.Fatal("could not terminate this test's lock session")
+	}
+	until := time.Now().Add(3 * time.Second)
+	for second.Healthy(ctx) {
+		if time.Now().After(until) {
+			t.Fatal("lost lock remained healthy")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := second.reserve("lost", core.Config{Model: "test", Node: "auto"}, func(core.Event) {}); !errors.Is(err, ErrUnavailable) {
+		t.Fatal("dispatch after lost ownership")
+	}
+	for until := time.Now().Add(6 * time.Second); !second.closed.Load(); {
+		if time.Now().After(until) {
+			t.Fatal("lost connection did not close the scheduler")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func TestPostgresWorkers(t *testing.T) {
+	dsn := testSchema(t)
+	testTwoWorkers(t, func(tokens map[string]string) (*Hub, error) {
+		return NewPostgres(t.Context(), tokens, dsn)
+	})
+}
+
+func testSchema(t *testing.T) string {
+	t.Helper()
+	dsn := os.Getenv("FLEET_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("set FLEET_TEST_DATABASE_URL to a disposable PostgreSQL database")
+	}
+	return casktest.URL(t, "FLEET_TEST_DATABASE_URL")
+}
