@@ -1,0 +1,11 @@
+version: "2"
+
+linters:
+  exclusions:
+    presets:
+      - std-error-handling
+    rules:
+      # Service names are proper nouns in user-facing errors.
+      - linters: [staticcheck]
+        text: 'ST1005:'
+        source: '"(Fleet|Crew|Ward|Atoll|Berth) '
