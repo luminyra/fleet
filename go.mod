@@ -1,0 +1,98 @@
+module github.com/luminyra/fleet
+
+go 1.27.0
+
+require (
+	github.com/luminyra/atoll/sdk v0.2.0
+	github.com/luminyra/atoll/tools v0.1.0
+	github.com/luminyra/cask v0.8.0
+	github.com/luminyra/cask/casktest v0.1.0
+	github.com/luminyra/cask/postgres v0.1.0
+	github.com/luminyra/codec v0.6.0
+	github.com/luminyra/conf v0.7.0
+	github.com/luminyra/crew v0.4.0
+	github.com/luminyra/errs v0.2.0
+	github.com/luminyra/keel v0.7.0
+	github.com/luminyra/loom v0.7.1
+	github.com/luminyra/obs/telemetry v0.11.0
+	github.com/luminyra/seal v0.10.0
+	github.com/luminyra/sl v0.7.1
+	github.com/luminyra/srv v0.10.0
+	github.com/luminyra/tide v0.5.0
+	github.com/luminyra/trans v0.8.0
+	github.com/luminyra/veil v0.1.0
+	github.com/luminyra/veto v0.4.0
+	github.com/luminyra/wake v0.4.0
+	github.com/luminyra/ward/authz v0.3.0
+	github.com/luminyra/ward/sdk v0.12.0
+	go.opentelemetry.io/otel/trace v1.48.0
+)
+
+require (
+	github.com/cenkalti/backoff/v7 v7.0.3 // indirect
+	github.com/cespare/xxhash/v2 v2.3.0 // indirect
+	github.com/dustin/go-humanize v1.1.0 // indirect
+	github.com/felixge/httpsnoop v1.1.0 // indirect
+	github.com/go-logr/logr v1.4.4 // indirect
+	github.com/go-logr/stdr v1.2.2 // indirect
+	github.com/google/uuid v1.6.0 // indirect
+	github.com/grpc-ecosystem/grpc-gateway/v2 v2.34.0 // indirect
+	github.com/jackc/pgpassfile v1.0.0 // indirect
+	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
+	github.com/jackc/pgx/v5 v5.13.0 // indirect
+	github.com/jackc/puddle/v2 v2.2.3 // indirect
+	github.com/luminyra/amber v0.4.0 // indirect
+	github.com/luminyra/coll v0.1.2 // indirect
+	github.com/luminyra/conc v0.6.0 // indirect
+	github.com/luminyra/disc v0.6.0 // indirect
+	github.com/luminyra/dove v0.6.0 // indirect
+	github.com/luminyra/dove/envelope v0.2.0 // indirect
+	github.com/luminyra/fp v0.3.0 // indirect
+	github.com/luminyra/hail v0.10.0 // indirect
+	github.com/luminyra/lore v0.3.0 // indirect
+	github.com/luminyra/memo v0.9.2 // indirect
+	github.com/luminyra/mint v0.2.0 // indirect
+	github.com/luminyra/obs v0.1.3 // indirect
+	github.com/luminyra/resil v0.8.0 // indirect
+	github.com/luminyra/rx v0.3.2 // indirect
+	github.com/luminyra/tick v0.3.0 // indirect
+	github.com/luminyra/toll v0.4.6 // indirect
+	github.com/luminyra/trans/proto v0.3.4 // indirect
+	github.com/luminyra/trans/rest v0.7.0 // indirect
+	github.com/luminyra/trans/rpc v0.8.1 // indirect
+	github.com/luminyra/trans/sse v0.3.1 // indirect
+	github.com/luminyra/trans/ws v0.5.0 // indirect
+	github.com/luminyra/ward/api v0.9.0 // indirect
+	github.com/luminyra/ward/event v0.6.0 // indirect
+	github.com/mattn/go-isatty v0.0.24 // indirect
+	github.com/ncruces/go-strftime v1.1.0 // indirect
+	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
+	go.opentelemetry.io/auto/sdk v1.2.2 // indirect
+	go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.72.0 // indirect
+	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.72.0 // indirect
+	go.opentelemetry.io/otel v1.48.0 // indirect
+	go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploggrpc v0.24.0 // indirect
+	go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc v1.48.0 // indirect
+	go.opentelemetry.io/otel/exporters/otlp/otlptrace v1.48.0 // indirect
+	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc v1.48.0 // indirect
+	go.opentelemetry.io/otel/log v1.48.0 // indirect
+	go.opentelemetry.io/otel/metric v1.48.0 // indirect
+	go.opentelemetry.io/otel/sdk v1.48.0 // indirect
+	go.opentelemetry.io/otel/sdk/log v1.48.0 // indirect
+	go.opentelemetry.io/otel/sdk/metric v1.48.0 // indirect
+	go.opentelemetry.io/proto/otlp v1.11.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
+	golang.org/x/sync v0.25.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
+	google.golang.org/genproto/googleapis/api v0.0.0-20261214173527-5f09e1c32006 // indirect
+	google.golang.org/genproto/googleapis/rpc v0.0.0-20261208174415-ec42e8b014cb // indirect
+	google.golang.org/grpc v1.86.0 // indirect
+	google.golang.org/protobuf v1.36.12 // indirect
+	modernc.org/libc v1.80.1 // indirect
+	modernc.org/mathutil v1.7.1 // indirect
+	modernc.org/memory v1.12.1 // indirect
+	modernc.org/sqlite v1.64.0 // indirect
+)
+
+tool github.com/luminyra/keel/cmd/keel

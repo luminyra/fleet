@@ -1,0 +1,6 @@
+/bin/
+/state/
+.acceptance-*/
+.env
+.env.*
+.DS_Store
