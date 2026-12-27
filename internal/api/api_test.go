@@ -1,0 +1,221 @@
+package api_test
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/luminyra/fleet/internal/api"
+	"github.com/luminyra/fleet/internal/core"
+	"github.com/luminyra/fleet/internal/manager"
+	"github.com/luminyra/seal"
+	"github.com/luminyra/ward/authz"
+	ward "github.com/luminyra/ward/sdk"
+)
+
+func fixture(t *testing.T, start core.Start) (*api.Server, http.Handler) {
+	t.Helper()
+	m, err := manager.New(t.TempDir(), start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := m.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	root, err := api.Directory(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &api.Server{Manager: m, Root: root, Token: "local-test", Models: []string{"anthropic/test"}}
+	return s, s.Handler()
+}
+
+func call(t *testing.T, h http.Handler, method, path, body string, status int) string {
+	t.Helper()
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(method, "/api/"+path, strings.NewReader(body))
+	r.Header.Set("Authorization", "Bearer local-test")
+	h.ServeHTTP(w, r)
+	if w.Code != status {
+		t.Fatalf("%s %s: got %d, want %d: %s", method, path, w.Code, status, w.Body)
+	}
+	return w.Body.String()
+}
+func config(name, dir, model string) string {
+	b, _ := json.Marshal(core.Config{Name: name, Workspace: dir, Model: model})
+	return string(b)
+}
+func TestAPI(t *testing.T) {
+	t.Parallel()
+	s, h := fixture(t, nil)
+	for _, path := range []string{"agents", "info", "metrics"} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", "/api/"+path, nil))
+		if w.Code != 401 || strings.Contains(w.Body.String(), s.Root) {
+			t.Fatal("unauthorized response", w)
+		}
+	}
+	link := filepath.Join(s.Root, "outside")
+	if err := os.Symlink(t.TempDir(), link); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, body string }{
+		{"unknown field", `{"command":"bash"}`}, {"escape", config("a", link, s.Models[0])}, {"bad model", config("a", s.Root, "elsewhere")}, {"empty name", config(" ", s.Root, s.Models[0])}, {"oversize", strings.Repeat(" ", 65536) + "{}"}, {"trailing", config("a", s.Root, s.Models[0]) + "{}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) { call(t, h, "POST", "agents", tc.body, 400) })
+	}
+	if strings.TrimSpace(call(t, h, "GET", "agents", "", 200)) != "[]" {
+		t.Fatal("expected empty list")
+	}
+	var a core.Agent
+	if err := json.Unmarshal([]byte(call(t, h, "POST", "agents", config("one", s.Root, s.Models[0]), 201)), &a); err != nil || a.ID == "" {
+		t.Fatal(err)
+	}
+	path := "agents/" + a.ID
+	call(t, h, "POST", path+"/prompt", `{"text":"test"}`, 409)
+	call(t, h, "POST", path+"/exec", "", 404)
+	call(t, h, "PUT", path, config("two", s.Root, s.Models[0]), 200)
+	if !strings.Contains(call(t, h, "GET", path, "", 200), `"name":"two"`) {
+		t.Fatal("edit lost")
+	}
+	call(t, h, "DELETE", path, "", 204)
+	call(t, h, "GET", path, "", 404)
+}
+
+func TestWard(t *testing.T) {
+	t.Parallel()
+	key, err := seal.GenerateKey("ES256")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := seal.NewKeyRing(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuer := httptest.NewServer(keys.Handler(time.Minute))
+	defer issuer.Close()
+	signer, err := seal.NewSigner(seal.SignerConfig{Issuer: issuer.URL, Keys: keys, Type: seal.AccessTokenType})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, h := fixture(t, nil)
+	s.Token = ""
+	s.Ward, err = ward.NewVerifier(ward.VerifierConfig{Issuer: issuer.URL, Apps: []string{"deck"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, sub, app, role string
+		status               int
+	}{
+		{"operator", "user", "deck", "fleet_admin", 200}, {"member", "user", "deck", "member", 403},
+		{"machine", "machine_bot", "deck", "fleet_admin", 403}, {"wrong audience", "user", "other", "fleet_admin", 401},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			token, err := signer.Sign(t.Context(), seal.Token{Subject: tc.sub, Audience: []string{tc.app}, Extra: map[string]any{"roles": []string{tc.role}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := httptest.NewRequest("GET", "/api/info", nil)
+			r.Header.Set("Authorization", "Bearer "+token)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != tc.status {
+				t.Fatalf("got %d, want %d", w.Code, tc.status)
+			}
+		})
+	}
+	token, err := signer.Sign(t.Context(), seal.Token{Subject: "user", Audience: []string{"deck"}, Extra: map[string]any{"roles": []string{"fleet_admin"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, role     string
+		upstream, want int
+	}{
+		{"current", "fleet_admin", 200, 200}, {"revoked", "member", 200, 403}, {"disabled", "", 403, 403}, {"offline", "", 503, 503},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != authz.Prefix+"principals" || r.Header.Get("Authorization") != "Bearer "+token {
+					t.Error("wrong directory request")
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.upstream)
+				_ = json.NewEncoder(w).Encode(authz.Principals{Caller: authz.Principal{ID: "user", App: "deck", Kind: authz.KindUser, Active: true, Roles: []string{tc.role}}})
+			}))
+			defer srv.Close()
+			s.Authz, err = authz.NewClient(srv.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := httptest.NewRequest("GET", "/api/info", nil)
+			r.Header.Set("Authorization", "Bearer "+token)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != tc.want {
+				t.Fatalf("got %d want %d", w.Code, tc.want)
+			}
+		})
+	}
+
+}
+
+func TestPlacement(t *testing.T) {
+	t.Parallel()
+	s, h := fixture(t, nil)
+	s.Templates = []string{"local-only"}
+	s.Nodes = func() []core.Node {
+		return []core.Node{{ID: "west", Models: s.Models, Online: true, Templates: []string{"shell"}, Capacity: 2}}
+	}
+	for _, tc := range []struct {
+		name, node, template, workspace string
+		status                          int
+	}{
+		{"sandbox local", "", "local-only", "/work", 201},
+		{"relative remote", "west", "", "project", 201},
+		{"auto sandbox", "auto", "shell", "/work", 201},
+		{"outside remote", "west", "", "../project", 400},
+		{"remote absolute", "west", "", s.Root, 400},
+		{"sandbox host path", "west", "shell", s.Root, 400},
+		{"unknown", "missing", "", ".", 400},
+		{"disallowed template", "west", "local-only", "/work", 400},
+		{"no fallback", "", "shell", "/work", 400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, _ := json.Marshal(core.Config{Name: "test", Model: s.Models[0], Node: tc.node, Template: tc.template, Workspace: tc.workspace})
+			call(t, h, "POST", "agents", string(body), tc.status)
+		})
+	}
+	for _, want := range []string{`fleet_node_online{node="west"} 1`, `fleet_node_capacity{node="west"} 2`} {
+		if !strings.Contains(call(t, h, "GET", "metrics", "", 200), want) {
+			t.Fatal("missing metric", want)
+		}
+	}
+}
+
+func TestBerthMachine(t *testing.T) {
+	t.Parallel()
+	s, h := fixture(t, nil)
+	const id = "machine_0190a1b2-0000-7000-8000-0000000000a1"
+	for _, value := range []string{"machine_", "machine_secret", id + "/other", id} {
+		b, _ := json.Marshal(core.Config{Name: "test", Workspace: s.Root, Model: s.Models[0], BerthMachineID: value})
+		if value != id {
+			call(t, h, "POST", "agents", string(b), 400)
+			continue
+		}
+		var agent core.Agent
+		if err := json.Unmarshal([]byte(call(t, h, "POST", "agents", string(b), 201)), &agent); err != nil || agent.BerthMachineID != id {
+			t.Fatalf("machine ID did not round-trip: %v %+v", err, agent)
+		}
+		call(t, h, "POST", "agents", string(b), 409)
+		call(t, h, "PUT", "agents/"+agent.ID, string(b), 200)
+	}
+}
