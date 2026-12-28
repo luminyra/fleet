@@ -55,7 +55,7 @@ func config(name, dir, model string) string {
 func TestAPI(t *testing.T) {
 	t.Parallel()
 	s, h := fixture(t, nil)
-	for _, path := range []string{"agents", "info", "metrics"} {
+	for _, path := range []string{"agents", "info", "metrics", "tasks", "audit"} {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest("GET", "/api/"+path, nil))
 		if w.Code != 401 || strings.Contains(w.Body.String(), s.Root) {
@@ -123,12 +123,14 @@ func TestWard(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			r := httptest.NewRequest("GET", "/api/info", nil)
-			r.Header.Set("Authorization", "Bearer "+token)
-			w := httptest.NewRecorder()
-			h.ServeHTTP(w, r)
-			if w.Code != tc.status {
-				t.Fatalf("got %d, want %d", w.Code, tc.status)
+			for _, path := range []string{"/api/info", "/api/tasks", "/api/audit"} {
+				r := httptest.NewRequest("GET", path, nil)
+				r.Header.Set("Authorization", "Bearer "+token)
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, r)
+				if w.Code != tc.status {
+					t.Fatalf("%s: got %d, want %d", path, w.Code, tc.status)
+				}
 			}
 		})
 	}

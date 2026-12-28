@@ -5,24 +5,34 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
 
+	"github.com/luminyra/cask"
+	"github.com/luminyra/fleet/internal/adapter/persistence"
 	"github.com/luminyra/fleet/internal/core"
+	"github.com/luminyra/fleet/internal/domain/agent"
+	"github.com/luminyra/fleet/internal/domain/task"
+	"github.com/luminyra/fleet/internal/taskhistory"
 )
 
 var (
-	ErrNotFound = errors.New("agent not found")
-	ErrConflict = errors.New("action unavailable in current state")
+	ErrNotFound = agent.ErrNotFound
+	ErrConflict = agent.ErrConflict
 )
 
 type Manager struct {
-	dir   string
-	pg    *postgresCatalog
-	start core.Start
+	tasks        *taskhistory.Store
+	recording    sync.WaitGroup
+	dir          string
+	pg           *persistence.PostgresCatalog
+	audit        *persistence.AuditTrail
+	localHistory *cask.DB
+	start        core.Start
 
 	// Shutdown excludes commands, but never blocks events from draining.
 	gate   sync.RWMutex
@@ -32,6 +42,7 @@ type Manager struct {
 }
 
 type entry struct {
+	taskID string
 	core.Agent
 	command bool
 	process core.Process
@@ -43,20 +54,25 @@ func (m *Manager) List() []core.Agent {
 	defer m.mu.Unlock()
 	list := make([]core.Agent, 0, len(m.agents))
 	for _, a := range m.agents {
-		v := a.Agent
-		v.Events = nil
-		if len(v.Samples) > 0 {
-			v.Samples = v.Samples[len(v.Samples)-1:]
-		}
-		list = append(list, snapshot(v))
+		list = append(list, listItem(a.Agent))
 	}
-	slices.SortFunc(list, func(a, b core.Agent) int {
-		if n := strings.Compare(a.Name, b.Name); n != 0 {
-			return n
-		}
-		return strings.Compare(a.ID, b.ID)
-	})
+	slices.SortFunc(list, compareAgent)
 	return list
+}
+
+func listItem(v core.Agent) core.Agent {
+	v.Events = nil
+	if len(v.Samples) > 0 {
+		v.Samples = v.Samples[len(v.Samples)-1:]
+	}
+	return snapshot(v)
+}
+
+func compareAgent(a, b core.Agent) int {
+	if n := strings.Compare(a.Name, b.Name); n != 0 {
+		return n
+	}
+	return strings.Compare(a.ID, b.ID)
 }
 
 func snapshot(v core.Agent) core.Agent {
@@ -93,7 +109,7 @@ func (m *Manager) CreateContext(ctx context.Context, c core.Config) (core.Agent,
 	if err := m.save(ctx, id, &c); err != nil {
 		return core.Agent{}, err
 	}
-	v := core.Agent{ID: id, Config: c, Status: "stopped"}
+	v := core.Agent{ID: id, Config: c, Status: agent.StatusStopped}
 	m.agents[id] = &entry{Agent: v}
 	return v, nil
 }
@@ -122,7 +138,7 @@ func (m *Manager) change(ctx context.Context, id string, c *core.Config) (core.A
 	if a == nil {
 		return core.Agent{}, ErrNotFound
 	}
-	if m.closed || a.command || a.process != nil {
+	if !agent.CanMutateConfig(m.closed, a.command, a.process != nil) {
 		return core.Agent{}, ErrConflict
 	}
 	if err := m.save(ctx, id, c); err != nil {
@@ -132,8 +148,8 @@ func (m *Manager) change(ctx context.Context, id string, c *core.Config) (core.A
 		delete(m.agents, id)
 		return core.Agent{}, nil
 	}
-	if a.Workspace != c.Workspace || a.Model != c.Model || a.Node != c.Node || a.Template != c.Template {
-		a.Agent = core.Agent{ID: id, Status: "stopped"}
+	if agent.ConfigResetsHistory(toDomainConfig(a.Config), toDomainConfig(*c)) {
+		a.Agent = core.Agent{ID: id, Status: agent.StatusStopped}
 	}
 	a.Config = *c
 	return snapshot(a.Agent), nil
@@ -163,64 +179,101 @@ func (m *Manager) ActionContext(ctx context.Context, id, action, text string) (e
 	m.mu.Unlock()
 	defer func() { m.mu.Lock(); a.command = false; m.mu.Unlock() }()
 
-	if m.pg != nil {
-		switch action {
-		case "start", "restart", "prompt", "stop", "abort":
-			defer func() { m.pg.recordAction(ctx, id, action, err) }()
-			// Stop and abort remain available during a database outage.
-			if action != "stop" && action != "abort" && !m.pg.hub.Healthy(ctx) {
-				return ErrCatalogUnavailable
-			}
+	if m.audit != nil && agent.ValidAction(action) {
+		defer func() { m.audit.RecordAction(ctx, id, action, err) }()
+	}
+	if m.pg != nil && agent.ValidAction(action) {
+		// Stop and abort remain available during a database outage.
+		if agent.ActionRequiresHealthyCatalog(action) && !m.pg.Healthy(ctx) {
+			return ErrCatalogUnavailable
 		}
 	}
 	switch action {
-	case "start":
+	case agent.ActionStart:
 		if p == nil {
 			return m.launch(a)
 		}
-	case "stop":
+	case agent.ActionStop:
 		if p != nil {
 			return m.stop(a)
 		}
-	case "restart":
+	case agent.ActionRestart:
 		if p != nil {
 			if err := m.stop(a); err != nil {
 				return err
 			}
 		}
 		return m.launch(a)
-	case "prompt":
-		if status == "running" && p != nil {
+	case agent.ActionPrompt:
+		if status == agent.StatusRunning && p != nil {
+			// Commands exclude edits. A process can still exit during the write.
+			id, err := m.tasks.Start(ctx, a.ID, a.Name, a.Model)
+			if err != nil {
+				return ErrCatalogUnavailable
+			}
 			m.mu.Lock()
-			if a.process == nil {
+			if a.process == nil || a.Status != agent.StatusRunning {
 				m.mu.Unlock()
+				if e := m.tasks.Finish(id, task.Interrupted); e != nil {
+					slog.Error("Fleet task history write failed", "task", id)
+				}
 				return ErrConflict
 			}
-			a.Status = "busy"
+			a.taskID = id
+			a.Status = agent.StatusBusy
 			m.mu.Unlock()
 			if err := p.Prompt(text); err != nil {
 				m.mu.Lock()
-				if a.Status == "busy" {
-					a.Status = "running"
+				var failed string
+				if a.taskID == id {
+					failed = m.takeTask(a)
+					if a.Status == agent.StatusBusy {
+						a.Status = agent.StatusRunning
+					}
 				}
 				m.mu.Unlock()
+				m.endTask(failed, task.Failed)
 				return err
 			}
 			return nil
 		}
-	case "abort":
-		if status == "busy" && p != nil {
+	case agent.ActionAbort:
+		if status == agent.StatusBusy && p != nil {
 			return p.Abort()
 		}
 	}
 	return ErrConflict
 }
 
+// takeTask runs under mu. Prompt, a terminal event and process exit can race.
+func (m *Manager) takeTask(a *entry) string {
+	id := a.taskID
+	if id != "" {
+		a.taskID = ""
+		m.recording.Add(1)
+	}
+	return id
+}
+
+func (m *Manager) endTask(id, outcome string) {
+	if id == "" {
+		return
+	}
+	defer m.recording.Done()
+	if err := m.tasks.Finish(id, outcome); err != nil {
+		slog.Error("Fleet task history write failed", "task", id)
+	}
+}
+
+func (m *Manager) TaskHistory(ctx context.Context, q task.Query) (task.Page, error) {
+	return m.tasks.Page(ctx, q)
+}
+
 func (m *Manager) launch(a *entry) error {
 	m.mu.Lock()
 	done := make(chan struct{})
 	a.done = done
-	a.Status = "starting"
+	a.Status = agent.StatusStarting
 	a.Session, a.SandboxID, a.AssignedNode = "", "", ""
 	if a.Node == "" {
 		a.AssignedNode = "local"
@@ -230,36 +283,48 @@ func (m *Manager) launch(a *entry) error {
 	m.mu.Unlock()
 
 	p, err := m.start(a.ID, a.Config, func(e core.Event) {
+		var id, outcome string
 		m.mu.Lock()
-		defer m.mu.Unlock()
+		defer func() { m.mu.Unlock(); m.endTask(id, outcome) }()
 		if a.done != done {
 			return
 		}
 		a.record(e)
+		switch e.Type {
+		case "run.completed":
+			outcome = task.Completed
+		case "run.failed":
+			outcome = task.Failed
+		case "run.aborted":
+			outcome = task.Aborted
+		}
+		if outcome != "" {
+			id = m.takeTask(a)
+		}
 		if e.AssignedNode != "" {
 			a.AssignedNode = e.AssignedNode
 		}
 		if e.SandboxID != "" {
 			a.SandboxID = e.SandboxID
 		}
-		if a.Status == "stopping" {
+		if a.Status == agent.StatusStopping {
 			return
 		}
 		switch e.Type {
 		case "ready":
 			a.Session = e.Session
-			a.Status = "running"
+			a.Status = agent.StatusRunning
 		case "run.started":
-			a.Status = "busy"
+			a.Status = agent.StatusBusy
 		case "run.completed", "run.failed", "run.aborted":
-			a.Status = "running"
+			a.Status = agent.StatusRunning
 		}
 	})
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err != nil {
 		a.done = nil
-		a.Status = "failed"
+		a.Status = agent.StatusFailed
 		a.record(core.Event{Type: "process.failed", Text: err.Error()})
 		return err
 	}
@@ -288,21 +353,23 @@ func (m *Manager) watch(a *entry, p core.Process, done chan struct{}) {
 		case <-ticker.C:
 		case err := <-exited:
 			m.mu.Lock()
+			id := m.takeTask(a)
 			a.process, a.done, a.StartedAt = nil, nil, nil
 			a.PID = 0
-			if a.Status == "stopping" {
-				a.Status = "stopped"
+			if a.Status == agent.StatusStopping {
+				a.Status = agent.StatusStopped
 				a.record(core.Event{Type: "process.stopped"})
 			} else {
-				a.Status = "failed"
+				a.Status = agent.StatusFailed
 				msg := "unexpected process exit"
 				if err != nil {
 					msg = err.Error()
 				}
 				a.record(core.Event{Type: "process.failed", Text: msg})
 			}
-			close(done)
 			m.mu.Unlock()
+			m.endTask(id, task.Interrupted)
+			close(done)
 			return
 		}
 	}
@@ -316,7 +383,7 @@ func (m *Manager) stop(a *entry) error {
 		return nil
 	}
 	prev := a.Status
-	a.Status = "stopping"
+	a.Status = agent.StatusStopping
 	m.mu.Unlock()
 	if err := p.Stop(); err != nil {
 		m.mu.Lock()
@@ -348,10 +415,15 @@ func (m *Manager) Close() error {
 		})
 	}
 	wg.Wait()
+	m.recording.Wait()
 	close(errs)
 	var result error
 	for err := range errs {
 		result = errors.Join(result, err)
+	}
+	result = errors.Join(result, m.tasks.Flush(context.Background()))
+	if m.localHistory != nil {
+		result = errors.Join(result, m.localHistory.Close())
 	}
 	return result
 }

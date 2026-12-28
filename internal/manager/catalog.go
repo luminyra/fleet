@@ -2,17 +2,18 @@ package manager
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
-	"path/filepath"
-	"regexp"
 
+	"github.com/luminyra/cask"
+	"github.com/luminyra/fleet/internal/adapter/persistence"
 	"github.com/luminyra/fleet/internal/core"
+	"github.com/luminyra/fleet/internal/domain/agent"
+	"github.com/luminyra/fleet/internal/taskhistory"
 )
 
-const catalog = "agents.json"
+// ErrMachineAssigned reports that a Berth machine ID is already assigned to another agent.
+var ErrMachineAssigned = agent.ErrMachineAssigned
 
 // New restores only definitions. No process is launched until an explicit action.
 func New(dataDir string, start core.Start) (*Manager, error) {
@@ -26,64 +27,39 @@ func Open(ctx context.Context, dataDir string, start core.Start, hub Coordinator
 		return nil, err
 	}
 	m := &Manager{dir: dataDir, start: start, agents: make(map[string]*entry)}
-	var configs definitions
+	var configs agent.Definitions
 	var err error
+	var historyDB *cask.DB
 	if hub != nil && hub.Catalog() != nil {
-		m.pg = &postgresCatalog{hub: hub}
-		configs, err = m.pg.load(ctx, dataDir)
+		m.pg = persistence.NewPostgresCatalog(hub)
+		configs, err = m.pg.Load(ctx, dataDir)
+		historyDB, m.audit = hub.Catalog(), m.pg.Audit()
 	} else {
-		configs, err = readFile(dataDir)
+		configs, err = persistence.ReadCatalogFile(dataDir)
+		if err == nil {
+			historyDB, err = persistence.OpenLocalHistoryDB(dataDir)
+			m.localHistory = historyDB
+		}
+		if err == nil {
+			m.audit, err = persistence.NewAuditTrail(historyDB, "file")
+		}
+		if err == nil {
+			err = m.audit.CreateTables(ctx)
+		}
+	}
+	if err == nil {
+		m.tasks, err = taskhistory.Open(ctx, historyDB)
 	}
 	if err != nil {
+		if m.localHistory != nil {
+			_ = m.localHistory.Close()
+		}
 		return nil, err
 	}
 	for id, c := range configs {
-		m.agents[id] = &entry{ID: id, Config: c, Status: "stopped"}
+		m.agents[id] = &entry{Agent: core.Agent{ID: id, Config: fromDomainConfig(c), Status: agent.StatusStopped}}
 	}
 	return m, nil
-}
-
-type definitions map[string]core.Config
-
-func readFile(dataDir string) (definitions, error) {
-	b, err := os.ReadFile(filepath.Join(dataDir, catalog))
-	if errors.Is(err, os.ErrNotExist) {
-		return definitions{}, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var configs definitions
-	if err := json.Unmarshal(b, &configs); err != nil {
-		return nil, fmt.Errorf("load agents: %w", err)
-	}
-	return configs, configs.validate()
-}
-
-var ErrMachineAssigned = errors.New("Berth machine already assigned")
-
-var validID = regexp.MustCompile("^[A-Z2-7]{26,}$")
-
-func (configs definitions) validate() error {
-	if configs == nil {
-		return errors.New("invalid agent catalog")
-	}
-	machines := map[string]bool{}
-	for id, c := range configs {
-		if !c.ValidBerthMachine() {
-			return errors.New("invalid Berth machine ID")
-		}
-		if machine := c.BerthMachineID; machine != "" {
-			if machines[machine] {
-				return ErrMachineAssigned
-			}
-			machines[machine] = true
-		}
-		if !validID.MatchString(id) {
-			return errors.New("invalid agent id in catalog")
-		}
-	}
-	return nil
 }
 
 // save atomically publishes the next catalog before changing live state.
@@ -100,32 +76,56 @@ func (m *Manager) save(ctx context.Context, id string, c *core.Config) error {
 		}
 	}
 	if m.pg != nil {
-		return m.pg.save(ctx, id, c, m.agents[id] != nil)
+		var dc *agent.Config
+		if c != nil {
+			v := toDomainConfig(*c)
+			dc = &v
+		}
+		return m.pg.Save(ctx, id, dc, m.agents[id] != nil)
 	}
-	configs := make(definitions, len(m.agents))
+	configs := make(agent.Definitions, len(m.agents))
 	for k, a := range m.agents {
-		configs[k] = a.Config
+		configs[k] = toDomainConfig(a.Config)
 	}
 	if c == nil {
 		delete(configs, id)
 	} else {
-		configs[id] = *c
+		configs[id] = toDomainConfig(*c)
 	}
-	f, err := os.CreateTemp(m.dir, ".agents-*")
-	if err != nil {
-		return err
+	err := persistence.WriteCatalogFile(m.dir, configs)
+	action := "create"
+	if c == nil {
+		action = "delete"
+	} else if m.agents[id] != nil {
+		action = "update"
 	}
-	defer os.Remove(f.Name())
-	if err := json.NewEncoder(f).Encode(configs); err != nil {
-		f.Close()
-		return err
+	m.audit.RecordAction(ctx, id, action, err)
+	return err
+}
+
+func toDomainConfig(c core.Config) agent.Config {
+	return agent.Config{
+		BerthMachineID: c.BerthMachineID,
+		Node:           c.Node,
+		Template:       c.Template,
+		Name:           c.Name,
+		Model:          c.Model,
+		Workspace:      c.Workspace,
 	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return err
+}
+
+func fromDomainConfig(c agent.Config) core.Config {
+	return core.Config{
+		BerthMachineID: c.BerthMachineID,
+		Node:           c.Node,
+		Template:       c.Template,
+		Name:           c.Name,
+		Model:          c.Model,
+		Workspace:      c.Workspace,
 	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), filepath.Join(m.dir, catalog))
+}
+
+// QueryAudit reads only operations recorded for this Fleet coordinator.
+func (m *Manager) QueryAudit(ctx context.Context, query agent.AuditQuery) (agent.AuditPage, error) {
+	return m.audit.Query(ctx, query)
 }

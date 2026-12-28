@@ -98,6 +98,23 @@ func TestKeel(t *testing.T) {
 	}
 	call(t, h, "POST", path+"/abort", "", 204)
 	await("running", "run.aborted")
+	for _, status := range []string{"completed", "aborted"} {
+		// The event can reach the supervisor just before its durable write completes.
+		var rows []map[string]any
+		for until := time.Now().Add(3 * time.Second); time.Now().Before(until); time.Sleep(10 * time.Millisecond) {
+			rows, _ = readHistory(t, h, "tasks?agent="+a.ID+"&status="+status)
+			if len(rows) == 1 {
+				break
+			}
+		}
+		if len(rows) != 1 || rows[0]["finishedAt"] == nil {
+			t.Fatalf("missing %s task in Keel history", status)
+		}
+	}
+	accepted, _ := readHistory(t, h, "audit?agent="+a.ID+"&action=agent.prompt&outcome=success")
+	if len(accepted) != 2 {
+		t.Fatalf("want two accepted submissions, got %d", len(accepted))
+	}
 	call(t, h, "POST", path+"/restart", "", 204)
 	next := await("running", "ready")
 	if next.PID == first.PID || next.Session != first.Session {
