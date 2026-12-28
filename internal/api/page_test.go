@@ -14,7 +14,7 @@ import (
 func TestPagedCatalog(t *testing.T) {
 	t.Parallel()
 	s, h := fixture(t, nil)
-	for i := 0; i < 25; i++ {
+	for i := range 25 {
 		_, err := s.Manager.Create(core.Config{Name: fmt.Sprintf("Agent %02d", i), Model: "Shared", Workspace: "/work"})
 		if err != nil {
 			t.Fatal(err)

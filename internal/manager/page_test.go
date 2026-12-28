@@ -13,10 +13,10 @@ func TestPageSummaryAndSelection(t *testing.T) {
 	now := time.Now()
 	m := &Manager{agents: map[string]*entry{}}
 	for _, id := range []string{"C", "B", "A", "Z"} {
-		m.agents[id] = &entry{Agent: core.Agent{ID: id, Config: core.Config{Name: id}, Status: "failed"}}
+		m.agents[id] = &entry{ID: id, Name: id, Status: "failed"}
 	}
-	m.agents["worker"] = &entry{Agent: core.Agent{ID: "worker", Config: core.Config{Name: "A", Template: "python", Node: "auto"}, AssignedNode: "east", SandboxID: "sandbox-id", PID: 3, Status: "busy", Events: []core.Event{{}}, Samples: []core.Sample{{}, {At: now, CPU: 4, RSS: 8, Container: &atoll.Stats{At: now, Memory: 12}}}}}
-	m.agents["stale"] = &entry{Agent: core.Agent{ID: "stale", PID: 2, Samples: []core.Sample{{At: now.Add(-13 * time.Second), RSS: 80}}}}
+	m.agents["worker"] = &entry{ID: "worker", Name: "A", Template: "python", Node: "auto", AssignedNode: "east", SandboxID: "sandbox-id", PID: 3, Status: "busy", Events: []core.Event{{}}, Samples: []core.Sample{{}, {At: now, CPU: 4, RSS: 8, Container: &atoll.Stats{At: now, Memory: 12}}}}
+	m.agents["stale"] = &entry{ID: "stale", PID: 2, Samples: []core.Sample{{At: now.Add(-13 * time.Second), RSS: 80}}}
 	for _, q := range []string{"执行中", "AUTO", "python", "EAST", "sandbox-id"} {
 		p := m.Page(q, "", 0, 1)
 		s := p.Summary

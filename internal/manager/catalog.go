@@ -57,7 +57,7 @@ func Open(ctx context.Context, dataDir string, start core.Start, hub Coordinator
 		return nil, err
 	}
 	for id, c := range configs {
-		m.agents[id] = &entry{Agent: core.Agent{ID: id, Config: fromDomainConfig(c), Status: agent.StatusStopped}}
+		m.agents[id] = &entry{ID: id, Config: fromDomainConfig(c), Status: agent.StatusStopped}
 	}
 	return m, nil
 }

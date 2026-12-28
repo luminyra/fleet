@@ -27,6 +27,7 @@ require (
 	github.com/luminyra/ward/sdk v0.12.0
 	github.com/luminyra/writ v0.5.0
 	go.opentelemetry.io/otel/trace v1.48.0
+	modernc.org/sqlite v1.64.0
 )
 
 require (
@@ -93,7 +94,6 @@ require (
 	modernc.org/libc v1.80.1 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
-	modernc.org/sqlite v1.64.0
 )
 
 tool github.com/luminyra/keel/cmd/keel
