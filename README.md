@@ -1,8 +1,14 @@
+<img align="right" src="https://images.luminyra.dev/luminyra/github/fleet/logo-v5.webp" alt="Fleet" width="96" height="96">
+
 # Fleet · Agent 中台
 
 Fleet 管理本机和远程节点上的 Keel Agent。Crew 负责远程任务的投递、租约与中断。未接入 Berth 的普通 Agent 运行独立的 `keel rpc` 子进程，接入后使用只读 Keel SDK 子进程。沙箱 Agent 在执行节点启动专用的 Keel SDK 子进程，命令和文件操作通过 Atoll 工具在独立容器内完成。Agent 管理页面由 [Deck](https://github.com/luminyra/deck) 提供。Fleet 只运行 API 和执行节点。
 
 组件选型、复用边界和验证入口见[基础库复用审计](docs/reuse.md)。
+
+[项目文档](https://luminyra.dev/docs/fleet/)
+
+<p align="center"><img src="https://images.luminyra.dev/luminyra/github/fleet/cover.webp" alt="三艘扬起彩帆的船" width="640"></p>
 
 ## 安装
 
@@ -16,6 +22,8 @@ export PATH="$PWD/bin:$PATH"
 ```
 
 构建使用 `go.mod` 锁定的依赖，在 `bin/` 下生成 `fleet` 和 `keel`，无需同级源码。容器指标需要 Atoll v0.11.0 或更高版本。首次使用可直接跳到[本地启动](#本地启动)，按需配置 Berth 和远程执行节点。
+
+业务后端可按应用和主体提交隔离作业。可选接口的配置、状态和恢复约束见[私有沙箱作业](docs/jobs.md)。
 
 ## 在 Deck 中管理 Berth 插件
 
@@ -67,6 +75,8 @@ mkdir -p "$HOME/FleetWork"
 
 ## Crew 多机调度
 
+<p align="center"><a href="https://images.luminyra.dev/luminyra/github/fleet/demo.webp"><img src="https://images.luminyra.dev/luminyra/github/fleet/demo.webp" alt="普通智能体使用 Keel RPC，接入 Berth 后使用只读 SDK，沙箱任务在容器中执行命令。" width="840"></a></p>
+
 `FLEET_TOKEN`、`FLEET_WORKER_TOKEN`、`FLEET_WORKERS` 和 `FLEET_DATABASE_URL` 支持对应的 `_FILE` 文件变量。直接值和文件只能选一种。日志通过 `FLEET_LOG_LEVEL` 与 `FLEET_LOG_FORMAT` 设置。
 
 同一个 Fleet 二进制可作为中台或 Worker。中台默认只启用本机模式。启用远程模式时，向中台注入环境变量 FLEET_WORKERS，内容为节点 ID 映射到专用令牌或 Ward 机器 ID 的 JSON 对象。`machine_` 开头的值保留给机器身份。每个静态令牌至少 32 字节，互不相同，不能复用管理令牌。节点 ID 由字母或数字开头，允许字母、数字、点、下划线和连字符，最长 64 个字符，保留 local 和 auto。
@@ -107,6 +117,18 @@ export FLEET_WORKER_KEY_FILE="/run/secrets/fleet-worker.pem"
 
 ## PostgreSQL 持久化
 
+### 在 Deck 查询任务与审计
+
+在 Fleet 工作台打开「任务历史」或「操作审计」，也可以从 Agent 详情直接查看该 Agent 的记录。两页均沿用 Fleet 管理员授权。查询按需读取，不定时轮询。
+
+- `GET /api/tasks` 支持 `agent`（精确 ID）、`status`、`limit` 和 `cursor`。它记录升级后向受管 Agent 提交的任务，以及任务结束时观察到的结果。意外重启时，未确认终态的任务显示为中断，结束时间留空。删除 Agent 后仍可按原 ID 查询。私有一次性作业仍沿用独立的 jobs API。
+- `GET /api/audit` 支持精确的 `agent`、`actor`、`action` 和 `outcome`，以及相同的分页参数。它查询 Fleet 写入的管理操作记录，不涵盖 HTTP 登录拒绝或未进入操作层的校验失败。成功提交任务与任务最终执行成功是两个独立的结果。
+- 默认每页 20 条，最多 100 条。返回 `items`；还有下一页时，使用 `nextCursor` 原样请求。读取故障返回 503。历史记录不保存提示词、回复、工具参数或访问令牌。
+- 文件模式下，任务与审计共用 Fleet 数据目录内的 `history.sqlite`，无需启动数据库服务。应将它纳入备份并监控磁盘占用。切换存储不会迁移历史。PostgreSQL 模式使用同一协调器数据库，可以读取已有的 Wake 审计事件。文件模式从升级后开始记录；两种模式都不会从旧对话回填任务。
+- PostgreSQL 配置变更与审计同事务提交。进程操作和本地文件配置变更在执行后尽力写入审计，写入失败记录到服务日志。
+
+### 配置 PostgreSQL
+
 在中台通过密钥管理器注入 `FLEET_DATABASE_URL` 后启动。单机可独立启用，省略 `FLEET_WORKERS` 时不开放 Crew 调度接口。使用专用 PostgreSQL 数据库，直连或使用会话级连接池。数据库用户需要目标 schema 的建表、索引、函数、触发器和读写权限。Worker 无需数据库凭据。未配置连接串时沿用内存模式，配置后初始化失败会阻止启动。控制台和 `GET /api/info` 的 `storage` 字段显示实际后端。
 
 - Crew 的 `fleet_crew_executor` 和 `fleet_crew_interrupt` 保存节点会话与中断，Tide 的 `fleet_tide_process` 保存远程调度任务和结果。交互输入不写入调度表。运行事件和资源曲线保存在内存。
@@ -135,6 +157,8 @@ export FLEET_WORKER_KEY_FILE="/run/secrets/fleet-worker.pem"
 
 ### Deck 的运行与调度
 
+Agent 目录可组合关键词、状态与分页。新版 `GET /api/agents` 接受可选的 `status`（stopped、starting、running、busy、stopping、failed），筛选后的响应会回显该值。列表 `total` 为匹配数量，`summary` 始终覆盖整个实例。旧版分页接口未回显状态时，Deck 会提示升级，清除状态筛选即可继续搜索。
+
 在 Deck 中按需将 `CREW_SERVER`、`TIDE_SERVER`、`TUG_SERVER` 分别指向 Fleet 服务根地址。三个页面共用 Fleet 管理权限，独立 Ward 应用需分别设置对应的 `CREW_APP`、`TIDE_APP`、`TUG_APP`。未配置远程节点时，Crew 和 Tide 返回 `enabled: false`，页面显示仅本机模式。
 
 启用 Tug 前，在 Fleet 进程中将 `FLEET_TUG_SNAPSHOT` 设为私有目录下的快照绝对路径。用支持 `ps -json` 的 Tug 在项目目录定期执行以下脚本，确保导出进程使用同一路径，且 Fleet 有权读取。Fleet 只读文件，不执行宿主机命令。页面显示的是采集时的进程状态，服务是否就绪仍需查看服务探针。
@@ -158,7 +182,7 @@ Deck 的 Atoll 和 Isle 页面直接访问 Atoll。它们使用当前登录者�
 | GET /api/crew | 执行器会话与最早的 200 条未完成命令，省略命令输入和输出 |
 | GET /api/tide | 执行租期、清扫间隔和本次启动以来最近 100 条已提交的状态变更 |
 | GET /api/tug | 读取最近一次 Tug 快照，最大 1 MiB。未配置时不注册，文件不可用或无效时返回 503 |
-| GET /api/agents | 获取列表及每个 Agent 的最后一个样本 |
+| GET /api/agents | 无参数保留完整列表。传入 q、offset 或 limit 时返回 items、total（匹配数）和 summary（整个目录的运行概览）。按名称、ID 升序排列，offset 从 0 开始，limit 默认为 20，允许 1–100。q 忽略大小写，匹配名称、ID、模型、工作目录、状态、节点、模板及沙箱 ID。列表项仅含最新样本。 |
 | POST /api/agents | 传入 name、workspace、model，可选 node（省略、auto 或节点 ID）和 template |
 | GET /api/agents/{id} | 查看状态、PID、会话、事件和采样 |
 | PUT /api/agents/{id} | 用完整配置更新已停止的 Agent |

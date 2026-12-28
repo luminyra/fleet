@@ -22,6 +22,7 @@ import (
 	"github.com/luminyra/fleet/internal/cluster"
 	"github.com/luminyra/fleet/internal/core"
 	"github.com/luminyra/fleet/internal/identity"
+	"github.com/luminyra/fleet/internal/jobs"
 	"github.com/luminyra/fleet/internal/manager"
 	"github.com/luminyra/fleet/internal/runner"
 	"github.com/luminyra/fleet/internal/sandbox"
@@ -49,7 +50,9 @@ func run(ctx context.Context) (result error) {
 	if err != nil {
 		return srv.UsageError(err)
 	}
-	logger := sl.New(os.Stderr, cfg.Log, telemetry.LogMiddleware(), sl.FormatMiddleware(sl.Redact("database_url", "worker_token", "workers")))
+	logger := sl.New(os.Stderr, cfg.Log, telemetry.LogMiddleware(), sl.FormatMiddleware(
+		sl.Redact("database_url", "worker_token", "workers", "job_grants"),
+	))
 	slog.SetDefault(logger)
 	host, _, err := net.SplitHostPort(cfg.Listen)
 	if err != nil || !net.ParseIP(host).IsLoopback() {
@@ -128,6 +131,9 @@ func run(ctx context.Context) (result error) {
 	}
 	start := runner.New(exe, dir)
 	if cfg.Worker != "" {
+		if cfg.JobGrants != "" {
+			return errors.New("job grants are only available on the coordinator")
+		}
 		node := core.Node{Capacity: cfg.Capacity, Models: s.Models, Templates: s.Templates}
 		if os.Getenv("FLEET_BERTH_URL") != "" {
 			node.BerthBindings, err = identity.BerthBindings(dir)
@@ -151,6 +157,16 @@ func run(ctx context.Context) (result error) {
 		})
 	}
 	mux := http.NewServeMux()
+	if cfg.JobGrants != "" {
+		service, err := openJobs(cfg, dir, &s, start)
+		if err != nil {
+			return err
+		}
+		defer service.Close()
+		handler := service.Handler()
+		mux.Handle("/v1/jobs", handler)
+		mux.Handle("/v1/jobs/", handler)
+	}
 	hub, err := openHub(ctx, cfg, &s, mux)
 	if err != nil {
 		return err
@@ -222,6 +238,24 @@ func run(ctx context.Context) (result error) {
 		return s.Manager.Close()
 	}))
 	return app.Run(ctx)
+}
+
+// Backend tokens must never double as an operator or a worker credential.
+func openJobs(cfg config, dir string, s *api.Server, start core.Start) (*jobs.Service, error) {
+	reserved := []string{cfg.Token, cfg.WorkerToken, os.Getenv("FLEET_ATOLL_TOKEN")}
+	if cfg.Workers != "" {
+		var workers map[string]string
+		if json.Unmarshal([]byte(cfg.Workers), &workers) != nil {
+			return nil, errors.New("invalid worker credentials")
+		}
+		for _, key := range workers {
+			reserved = append(reserved, key)
+		}
+	}
+	return jobs.Open(jobs.Config{
+		Dir: dir, Grants: cfg.JobGrants, Reserved: reserved, Capacity: cfg.Capacity,
+		Validate: s.Validate, Start: start,
+	})
 }
 
 // A local PostgreSQL catalog uses the same single-owner connection as a

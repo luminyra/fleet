@@ -6,6 +6,7 @@ import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import assert from "node:assert/strict";
 import { client } from "./client.mjs";
+import { jobFixture } from "./jobs.mjs";
 
 // Run from the Fleet module after building both binaries.
 const dir = mkdtempSync(tmpdir() + "/fleet-");
@@ -37,7 +38,9 @@ const mock = createServer((req, res) => {
 });
 mock.listen(0, "127.0.0.1");
 await once(mock, "listening");
+const jobs = await jobFixture();
 const args = [
+  "-templates", jobs.template,
   "-keel",
   process.cwd() + "/bin/keel",
   "-root",
@@ -50,6 +53,7 @@ const args = [
   "127.0.0.1:0",
 ];
 const env = {
+  ...jobs.env,
   PATH: process.env.PATH,
   FLEET_TOKEN: token,
   ANTHROPIC_API_KEY: "local-fixture",
@@ -72,6 +76,7 @@ try {
   await launch();
   for (const path of ["/", "/index.html"]) assert.equal((await fetch(url + path)).status, 404);
   assert.equal((await fetch(url + "/api/info")).status, 401);
+  await jobs.check(url, token);
   const { root, models } = await api("info");
   let id;
   for (const name of ["文档校对", "代码审阅"]) {
@@ -88,6 +93,7 @@ try {
   assert(Number.isInteger(pid) && pid > 1);
   assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
   await launch();
+  await jobs.check(url, token);
   const agents = await api("agents");
   assert(agents.length === 2 && agents.every((a) => a.status === "stopped" && !a.pid));
   await stop();
@@ -102,5 +108,6 @@ try {
     await done;
   }
   mock.close();
+  jobs.close();
   rmSync(dir, { recursive: true, force: true });
 }

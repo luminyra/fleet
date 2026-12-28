@@ -22,6 +22,7 @@ type config struct {
 
 	Log         sl.Config `env:"LOG"`
 	Token       string    `env:"TOKEN" secret:"true"`
+	JobGrants   string    `env:"JOB_GRANTS" secret:"true"`
 	WardAuthz   bool      `env:"WARD_AUTHZ"`
 	WardIssuer  string    `env:"WARD_ISSUER"`
 	WardApp     string    `env:"WARD_APP"`
