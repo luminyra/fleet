@@ -7,6 +7,7 @@ import (
 
 	"github.com/luminyra/cask"
 	"github.com/luminyra/fleet/internal/adapter/persistence"
+	"github.com/luminyra/fleet/internal/adapter/persistence/migrations"
 	"github.com/luminyra/fleet/internal/core"
 	"github.com/luminyra/fleet/internal/domain/agent"
 	"github.com/luminyra/fleet/internal/taskhistory"
@@ -28,23 +29,34 @@ func Open(ctx context.Context, dataDir string, start core.Start, hub Coordinator
 	}
 	m := &Manager{dir: dataDir, start: start, agents: make(map[string]*entry)}
 	var configs agent.Definitions
-	var err error
 	var historyDB *cask.DB
-	if hub != nil && hub.Catalog() != nil {
+	if hub != nil {
+		historyDB = hub.Catalog()
+	}
+	if historyDB != nil {
 		m.pg = persistence.NewPostgresCatalog(hub)
-		configs, err = m.pg.Load(ctx, dataDir)
-		historyDB, m.audit = hub.Catalog(), m.pg.Audit()
 	} else {
+		var err error
 		configs, err = persistence.ReadCatalogFile(dataDir)
-		if err == nil {
-			historyDB, err = persistence.OpenLocalHistoryDB(dataDir)
-			m.localHistory = historyDB
+		if err != nil {
+			return nil, err
 		}
-		if err == nil {
+		historyDB, err = persistence.OpenLocalHistoryDB(dataDir)
+		if err != nil {
+			return nil, err
+		}
+		m.localHistory = historyDB
+	}
+	err := migrations.Apply(ctx, historyDB)
+	if err == nil {
+		if m.pg != nil {
+			configs, err = m.pg.Load(ctx, dataDir)
+			m.audit = m.pg.Audit()
+		} else {
 			m.audit, err = persistence.NewAuditTrail(historyDB, "file")
-		}
-		if err == nil {
-			err = m.audit.CreateTables(ctx)
+			if err == nil {
+				err = m.audit.CreateTables(ctx)
+			}
 		}
 	}
 	if err == nil {

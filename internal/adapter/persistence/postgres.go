@@ -53,13 +53,6 @@ func (p *PostgresCatalog) Load(ctx context.Context, dir string) (agent.Definitio
 	}
 	var result agent.Definitions
 	err = db.Tx(ctx, func(ctx context.Context) error {
-		if _, err := db.Exec(ctx, `CREATE TABLE IF NOT EXISTS fleet_agent_catalog (
-			singleton boolean PRIMARY KEY CHECK (singleton),
-			revision bigint NOT NULL,
-			configs jsonb NOT NULL CHECK (jsonb_typeof(configs) = 'object')
-		)`); err != nil {
-			return err
-		}
 		if err := p.audit.CreateTables(ctx); err != nil {
 			return err
 		}

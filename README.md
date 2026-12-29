@@ -133,6 +133,8 @@ export FLEET_WORKER_KEY_FILE="/run/secrets/fleet-worker.pem"
 
 ## PostgreSQL 持久化
 
+启动时，Fleet 通过 Cask 执行[版本迁移](internal/adapter/persistence/migrations)。本地 `history.sqlite` 使用通用迁移，PostgreSQL 还会应用目录等专用迁移。首次升级会保留已有数据，之后启动会核对迁移历史。不要与其他服务共用 `cask_migrations` 表。若迁移历史冲突，先检查目标数据库和 schema。
+
 ### 在 Deck 查询任务与审计
 
 在 Fleet 工作台打开「任务历史」或「操作审计」，也可以从 Agent 详情直接查看该 Agent 的记录。两页均沿用 Fleet 管理员授权。查询按需读取，不定时轮询。

@@ -23,15 +23,6 @@ func OpenControls(ctx context.Context, db *cask.DB, pg *PostgresCatalog) (*Contr
 	defer cancel()
 	s := &Controls{db, rand.Text(), pg}
 	err := db.Tx(ctx, func(ctx context.Context) error {
-		for _, stmt := range []string{
-			`CREATE TABLE IF NOT EXISTS fleet_control_owner (singleton integer PRIMARY KEY, owner text NOT NULL)`,
-			`CREATE TABLE IF NOT EXISTS fleet_worker_policy (node text PRIMARY KEY, paused boolean NOT NULL, cap integer NOT NULL CHECK (cap BETWEEN 0 AND 1024))`,
-			`CREATE TABLE IF NOT EXISTS fleet_batches (id text PRIMARY KEY, payload text NOT NULL)`,
-		} {
-			if _, err := db.Exec(ctx, stmt); err != nil {
-				return err
-			}
-		}
 		_, err := db.Exec(ctx, `INSERT INTO fleet_control_owner VALUES (1,@owner) ON CONFLICT(singleton) DO UPDATE SET owner=excluded.owner`, cask.Args{"owner": s.owner})
 		if err == nil && pg != nil && !pg.Healthy(ctx) {
 			return agent.ErrCatalogUnavailable

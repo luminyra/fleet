@@ -25,21 +25,8 @@ type terminal struct{ status, finished string }
 func Open(ctx context.Context, db *cask.DB) (*Store, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	statements := []string{
-		`CREATE TABLE IF NOT EXISTS fleet_task_runs (id text PRIMARY KEY, agent_id text NOT NULL, agent_name text NOT NULL, model text NOT NULL, status text NOT NULL, started_at text NOT NULL, finished_at text NOT NULL DEFAULT '')`,
-		`CREATE INDEX IF NOT EXISTS fleet_task_runs_agent ON fleet_task_runs (agent_id, id)`,
-		`CREATE INDEX IF NOT EXISTS fleet_task_runs_status ON fleet_task_runs (status, id)`,
-		`CREATE INDEX IF NOT EXISTS fleet_task_runs_agent_status ON fleet_task_runs (agent_id, status, id)`,
-		`UPDATE fleet_task_runs SET status='interrupted' WHERE status='running'`,
-	}
-	if err := db.Tx(ctx, func(ctx context.Context) error {
-		for _, stmt := range statements {
-			if _, err := db.Exec(ctx, stmt); err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
+	// Recovery must run on every coordinator startup, even after schema upgrades.
+	if _, err := db.Exec(ctx, "UPDATE fleet_task_runs SET status='interrupted' WHERE status='running'"); err != nil {
 		return nil, err
 	}
 	return &Store{db: db, pending: make(map[string]terminal)}, nil

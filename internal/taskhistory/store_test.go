@@ -8,6 +8,7 @@ import (
 
 	"github.com/luminyra/cask"
 	"github.com/luminyra/cask/casktest"
+	"github.com/luminyra/fleet/internal/adapter/persistence/migrations"
 	"github.com/luminyra/fleet/internal/domain/task"
 	"github.com/luminyra/fleet/internal/taskhistory"
 	_ "modernc.org/sqlite"
@@ -37,6 +38,9 @@ func TestPostgres(t *testing.T) {
 func checkStore(t *testing.T, db *cask.DB) {
 	t.Helper()
 	ctx := t.Context()
+	if err := migrations.Apply(ctx, db); err != nil {
+		t.Fatal(err)
+	}
 	store, err := taskhistory.Open(ctx, db)
 	if err != nil {
 		t.Fatal(err)
