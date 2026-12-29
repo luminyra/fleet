@@ -6,6 +6,15 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-30
+
+Released as `v0.6.0`.
+
+### Changed
+
+- Apply versioned migrations to local and PostgreSQL storage while retaining existing history.
+- Enforce bounded, single-value JSON decoding for instructions and remote replies.
+
 ## [0.5.0] - 2026-12-29
 
 Released as `v0.5.0`.
