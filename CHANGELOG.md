@@ -6,6 +6,17 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-29
+
+Released as `v0.5.0`.
+
+### Added
+
+- Queue up to 10,000 selected agents with bounded dispatch concurrency, cancellation and retry of recorded failures.
+- Persist worker admission policies and batch progress across Fleet restarts, with owner fencing and interrupted-batch recovery.
+- Expose batch progress, failure details and audit references through the Fleet API.
+
+
 ## [0.4.0] - 2026-12-29
 
 Released as `v0.4.0`.
