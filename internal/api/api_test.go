@@ -12,6 +12,7 @@ import (
 
 	"github.com/luminyra/fleet/internal/api"
 	"github.com/luminyra/fleet/internal/core"
+	"github.com/luminyra/fleet/internal/domain/agent"
 	"github.com/luminyra/fleet/internal/manager"
 	"github.com/luminyra/seal"
 	"github.com/luminyra/ward/authz"
@@ -52,6 +53,24 @@ func config(name, dir, model string) string {
 	b, _ := json.Marshal(core.Config{Name: name, Workspace: dir, Model: model})
 	return string(b)
 }
+func TestUnavailableControlPlane(t *testing.T) {
+	t.Parallel()
+	s, _ := fixture(t, nil)
+	state := agent.ControlPlane{Mode: "unavailable", Reason: "lost coordinator lock"}
+	s.ControlPlane = func() agent.ControlPlane { return state }
+	s.WriteAvailable = func() bool { return false }
+	h := s.Handler()
+	var info struct{ ControlPlane *agent.ControlPlane }
+	body := call(t, h, "GET", "info", "", http.StatusOK)
+	if err := json.Unmarshal([]byte(body), &info); err != nil || info.ControlPlane == nil || *info.ControlPlane != state {
+		t.Fatalf("control plane status: %s (%v)", body, err)
+	}
+	call(t, h, "POST", "agents", config("blocked", s.Root, s.Models[0]), http.StatusServiceUnavailable)
+	if got := strings.TrimSpace(call(t, h, "GET", "agents", "", http.StatusOK)); got != "[]" {
+		t.Fatalf("unexpected agents after rejected write: %s", got)
+	}
+}
+
 func TestAPI(t *testing.T) {
 	t.Parallel()
 	s, h := fixture(t, nil)

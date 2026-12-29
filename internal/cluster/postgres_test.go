@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -131,6 +133,15 @@ func TestPostgresRestart(t *testing.T) {
 			t.Fatal("lost connection did not close the scheduler")
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+	state := second.ControlPlane()
+	if state.Ready || state.Mode != "unavailable" || state.Reason != "lost coordinator lock" || second.WriteAvailable() {
+		t.Fatalf("unexpected state after losing ownership: %+v", state)
+	}
+	w := httptest.NewRecorder()
+	second.Handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/", nil))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("worker traffic after losing ownership: %d", w.Code)
 	}
 }
 
