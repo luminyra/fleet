@@ -17,24 +17,49 @@ import (
 	"testing"
 	"time"
 
+	"github.com/luminyra/cask/casktest"
 	"github.com/luminyra/fleet/internal/core"
 )
 
 // TestSharedLoad uses a single Hub. FLEET_LOAD_WORKERS sets the worker count,
-// FLEET_LOAD_AGENTS sets agents per worker. CPU and PSS exclude the Hub and model.
+// FLEET_LOAD_AGENTS sets agents per worker, and FLEET_LOAD_MAX_RUNS is global.
+// FLEET_LOAD_PHASES selects warm, burst, warm,burst (default), or idle only.
 func TestSharedLoad(t *testing.T) {
 	binary := os.Getenv("FLEET_LOAD_BINARY")
 	if binary == "" {
 		t.Skip("set FLEET_LOAD_BINARY to a built Fleet executable")
 	}
-	const maxRuns = 32
-	count := loadSize(t, "FLEET_LOAD_WORKERS", 1, maxRuns)
+	count := loadSize(t, "FLEET_LOAD_WORKERS", 1, 50)
 	capacity := loadSize(t, "FLEET_LOAD_AGENTS", 1000, 1024)
+	defaultRuns := 32
+	if count > defaultRuns {
+		defaultRuns = 100
+	}
+	maxRuns := loadSize(t, "FLEET_LOAD_MAX_RUNS", defaultRuns, 256)
+	if maxRuns < count {
+		t.Fatal("FLEET_LOAD_MAX_RUNS must provide at least one slot per worker")
+	}
+	var phases []string
+	switch phase := os.Getenv("FLEET_LOAD_PHASES"); phase {
+	case "", "warm,burst":
+		phases = []string{"warm", "burst"}
+	case "warm", "burst":
+		phases = []string{phase}
+	case "idle":
+		// Measure registration, idle resources and teardown without prompts.
+	default:
+		t.Fatalf("invalid FLEET_LOAD_PHASES %q", phase)
+	}
+	const delay = 100 * time.Millisecond
+	// Allow four times the model queue duration on the least provisioned worker.
+	slots := maxRuns / count
+	wait := max(120*time.Second, 4*delay*time.Duration((capacity+slots-1)/slots))
 	n := capacity * count
-	t.Logf("workers=%d capacity=%d agents=%d max-runs=%d", count, capacity, n, maxRuns)
+	inflight := loadSize(t, "FLEET_LOAD_INFLIGHT", n, n)
+	t.Logf("workers=%d capacity=%d agents=%d max-runs=%d phases=%v prompt-timeout=%v", count, capacity, n, maxRuns, phases, wait)
 	var calls, active, peak atomic.Int64
 	answer := strings.Repeat("y", 1024)
-	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mock := loadModelServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct{ Messages []json.RawMessage }
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			t.Error(err)
@@ -55,7 +80,7 @@ func TestSharedLoad(t *testing.T) {
 		defer active.Add(-1)
 		for old := peak.Load(); a > old && !peak.CompareAndSwap(old, a); old = peak.Load() {
 		}
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(delay)
 		w.Header().Set("Content-Type", "text/event-stream")
 		send := func(kind, fields string) { fmt.Fprintf(w, "event: %s\ndata: {\"type\":%q%s}\n\n", kind, kind, fields) }
 		send("message_start", `,"message":{"id":"msg","role":"assistant","type":"message","model":"test","content":[],"usage":{"input_tokens":8}}`)
@@ -74,7 +99,14 @@ func TestSharedLoad(t *testing.T) {
 		nodes[i] = fmt.Sprintf("worker-%02d", i)
 		tokens[nodes[i]] = fmt.Sprintf("load-test-worker-%032d", i)
 	}
-	h, err := New(tokens)
+	var h *Hub
+	var err error
+	if os.Getenv("FLEET_LOAD_POSTGRES") == "1" {
+		t.Log("Crew and Tide storage: isolated PostgreSQL schema")
+		h, err = NewPostgres(t.Context(), tokens, casktest.URL(t, "FLEET_TEST_DATABASE_URL"))
+	} else {
+		h, err = New(tokens)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,13 +129,14 @@ func TestSharedLoad(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { t.Logf("HTTP/2 requests=%d", streams.Load()) }()
+	modelURL, modelKey := loadModelEndpoint(t, mock.URL)
 	for i, node := range nodes {
 		roots[i] = t.TempDir()
 		runs := (i+1)*maxRuns/count - i*maxRuns/count
 		cmd := exec.Command("taskset", "-c", "0-3", binary, "-runtime", "shared", "-worker", srv.URL+"/crew",
 			"-capacity", strconv.Itoa(capacity), "-max-runs", strconv.Itoa(runs), "-root", roots[i],
 			"-data", filepath.Join(t.TempDir(), "state"), "-models", "anthropic/test")
-		cmd.Env = []string{"SSL_CERT_FILE=" + cert, "PATH=" + os.Getenv("PATH"), "GOMAXPROCS=4", "GOMEMLIMIT=12GiB", "FLEET_WORKER_TOKEN=" + tokens[node], "ANTHROPIC_API_KEY=local-fixture", "ANTHROPIC_BASE_URL=" + mock.URL}
+		cmd.Env = []string{"SSL_CERT_FILE=" + cert, "PATH=" + os.Getenv("PATH"), "GOMAXPROCS=4", "GOMEMLIMIT=12GiB", "FLEET_WORKER_TOKEN=" + tokens[node], "ANTHROPIC_API_KEY=" + modelKey, "ANTHROPIC_BASE_URL=" + modelURL}
 		cmd.Stderr = os.Stderr
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
@@ -140,7 +173,6 @@ func TestSharedLoad(t *testing.T) {
 		var wg sync.WaitGroup
 		sem := make(chan struct{}, parallel)
 		elapsed := make([]time.Duration, n)
-		var failed atomic.Int64
 		launched := 0
 		var once sync.Once
 		for i := range n {
@@ -153,7 +185,7 @@ func TestSharedLoad(t *testing.T) {
 				defer func() { <-sem }()
 				begin := time.Now()
 				if err := fn(i); err != nil {
-					failed.Add(1)
+					elapsed[i] = -1
 					once.Do(func() { t.Errorf("%s agent %d: %v", label, i, err) })
 					return
 				}
@@ -162,10 +194,10 @@ func TestSharedLoad(t *testing.T) {
 		}
 		wg.Wait()
 		total := time.Since(start)
-		elapsed = slices.DeleteFunc(elapsed[:launched], func(d time.Duration) bool { return d == 0 })
+		elapsed = slices.DeleteFunc(elapsed[:launched], func(d time.Duration) bool { return d < 0 })
 		slices.Sort(elapsed)
 		success := len(elapsed)
-		t.Logf("%s concurrency=%d total=%v success=%d failed=%d skipped=%d rate=%.1f/s calls=%d peak=%d", label, parallel, total, success, failed.Load(), n-launched, float64(success)/total.Seconds(), calls.Load(), peak.Load())
+		t.Logf("%s concurrency=%d total=%v success=%d failed=%d skipped=%d rate=%.1f/s calls=%d peak=%d", label, parallel, total, success, launched-success, n-launched, float64(success)/total.Seconds(), calls.Load(), peak.Load())
 		if success > 0 {
 			t.Logf("%s p50=%v p95=%v max=%v", label, elapsed[(success-1)/2], elapsed[(success*95-1)/100], elapsed[success-1])
 		}
@@ -174,7 +206,7 @@ func TestSharedLoad(t *testing.T) {
 			t.FailNow()
 		}
 	}
-	batch("open", 32, func(i int) error {
+	batch("open", min(n, 32), func(i int) error {
 		id := fmt.Sprintf("agent-%04d", i)
 		if err := os.Mkdir(filepath.Join(roots[i%count], id), 0700); err != nil {
 			return err
@@ -223,16 +255,30 @@ func TestSharedLoad(t *testing.T) {
 		return sum / ticks
 	}
 	begin, at := cpu(), time.Now()
-	time.Sleep(5 * time.Second)
+	time.Sleep(16 * time.Second)
 	t.Logf("idle avg %.3f cores", (cpu()-begin)/time.Since(at).Seconds())
 	memory("idle")
-	for _, limit := range []int{min(n, 64), n} {
+	for round, phase := range phases {
+		limit := n
+		var gate chan struct{}
+		if phase == "warm" {
+			limit = min(n, 64)
+		} else if inflight < n {
+			t.Logf("burst in-flight limit=%d (latency includes admission)", inflight)
+			gate = make(chan struct{}, inflight)
+		}
+		peak.Store(0)
 		begin, at = cpu(), time.Now()
-		batch("prompt", limit, func(i int) error {
-			if err := procs[i].Prompt(fmt.Sprintf("%04d", i) + strings.Repeat("x", 1020)); err != nil {
+		batch(phase, limit, func(i int) error {
+			// Queue before dispatch, inside the per-request latency measurement.
+			if gate != nil {
+				gate <- struct{}{}
+				defer func() { <-gate }()
+			}
+			if err := procs[i].Prompt(fmt.Sprintf("%05d", i) + strings.Repeat("x", 1019)); err != nil {
 				return err
 			}
-			timeout := time.NewTimer(120 * time.Second)
+			timeout := time.NewTimer(wait)
 			defer timeout.Stop()
 			ok := false
 			for {
@@ -253,10 +299,10 @@ func TestSharedLoad(t *testing.T) {
 				}
 			}
 		})
-		t.Logf("prompt avg %.3f cores", (cpu()-begin)/time.Since(at).Seconds())
-	}
-	if calls.Load() != int64(2*n) || peak.Load() > maxRuns {
-		t.Fatal("unexpected request count or concurrency")
+		t.Logf("%s avg %.3f cores", phase, (cpu()-begin)/time.Since(at).Seconds())
+		if calls.Load() != int64((round+1)*n) || peak.Load() > int64(maxRuns) {
+			t.Fatalf("%s: unexpected request count or concurrency", phase)
+		}
 	}
 	batch("stop", min(n, 32*count), func(i int) error {
 		if err := procs[i].Stop(); err != nil {

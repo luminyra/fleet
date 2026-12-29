@@ -241,13 +241,35 @@ Deck 的 Atoll 和 Isle 页面直接访问 Atoll。它们使用当前登录者�
 GOWORK=off go build -o "bin/shared-fleet" ./cmd/fleet
 GOWORK=off FLEET_LOAD_BINARY="$PWD/bin/shared-fleet" FLEET_LOAD_WORKERS=1 systemd-run --scope -q \
   -p CPUQuota=400% -p MemoryMax=16G \
-  taskset -c 0-3 go test ./internal/cluster -run '^TestSharedLoad$' -count=1 -v -timeout=7m
+  taskset -c 0-3 go test ./internal/cluster -run '^TestSharedLoad$' -count=1 -v -timeout=20m
 ```
 
-上述命令使用发布版依赖。联调工作区时请同时去掉两处 `GOWORK=off`。v0.3.0 在 Linux 上通过了单 Worker × 1000 和 10 Worker × 100 两组模拟测试。后者需设置 `FLEET_LOAD_WORKERS=10 FLEET_LOAD_AGENTS=100`。保持每个 Worker 1000 个 Agent 扩至 10 个 Worker 时，单 Hub 在 4 核测试环境中出现过启动失败，请按实际负载验证容量。
+上述命令使用发布版依赖。联调工作区时请同时去掉两处 `GOWORK=off`。测试使用单个 Hub，Worker 通过 HTTPS 和 HTTP/2 复用连接，仅在测试子进程中信任临时证书。实际部署时需确认 Worker 到入口的 HTTP/2 协商成功。使用 HTTP/1.1 时，每个空闲 Agent 都可能占用一条长轮询连接。
 
-每轮使用单个 Hub 和内存版 Crew。Worker 通过 HTTPS 和 HTTP/2 复用连接，仅在测试子进程中信任临时证书。实际部署时需确认 Worker 到入口的 HTTP/2 协商成功。使用 HTTP/1.1 时，每个空闲 Agent 都可能占用一条长轮询连接，还需为心跳和其他请求预留临时端口。
+在工作区内复测 2 万和 5 万个 Agent，可先编译，再依次运行两档。两档都固定 100 个模型执行名额，避免自动调整名额影响对比。
 
-`FLEET_LOAD_WORKERS` 默认 1，可设为 5 或 10。`FLEET_LOAD_AGENTS` 是每个 Worker 的 Agent 数，默认 1000。共 32 个执行名额，按 Worker 尽量均分。压测先以 32 并发启动独立工作目录的 Agent，再以 64 并发和全量并发各发送每人一条消息，检查第二次请求的历史长度、回复、实际并发和停止结果。
+```sh
+go build -o "bin/shared-fleet" ./cmd/fleet
+go test -c -o "bin/shared-load" ./internal/cluster
+for workers in 20 50; do
+  FLEET_LOAD_BINARY="$PWD/bin/shared-fleet" FLEET_LOAD_WORKERS="$workers" \
+    FLEET_LOAD_AGENTS=1000 FLEET_LOAD_MAX_RUNS=100 GOMAXPROCS=4 \
+    systemd-run --scope -q -p CPUQuota=400% -p MemoryMax=16G \
+    taskset -c 0-3 "bin/shared-load" -test.run '^TestSharedLoad$' -test.v -test.timeout=20m || break
+done
+```
 
-模型服务在本机模拟 100 ms 延迟，输入和输出正文各 1 KiB。延迟从中台提交到收到完成事件。Worker 的 PSS、各进程峰值 RSS 之和与 CPU 单独统计，Hub、模拟服务及压测程序共用一个进程，另列 PSS。未覆盖真实模型、长历史、数据库、外部网络和沙箱负载。
+- `FLEET_LOAD_WORKERS` 为 1 至 50，默认 1。`FLEET_LOAD_AGENTS` 为每个 Worker 的 Agent 数，默认 1000，上限 1024。
+- `FLEET_LOAD_MAX_RUNS` 为全局执行名额，至少每个 Worker 一个，最多 256 个。默认 32 个，Worker 超过 32 个时默认 100 个。
+- 先以 32 并发启动独立工作目录的 Agent，空闲采样 16 秒。`FLEET_LOAD_PHASES` 默认 `warm,burst`，按顺序以 64 并发和全量并发各发一轮，每个 Agent 每轮一条。可单选 `warm` 或 `burst`，或用 `idle` 跳过消息。测试核对历史长度、回复、模型调用数、并发上限和停止结果。
+
+- `FLEET_LOAD_INFLIGHT` 默认等于 Agent 总数。设为 1000 时，突发阶段仍同时发起所有请求，由压测端排队，最多 1000 条已派发而未完成。延迟包含这段排队时间，生产入口需要自行实施相同的并发限制。
+
+如需拆分 CPU 预算，可将上例的 CPUQuota 改为 800%，将启动测试程序的 taskset 改为 12-15。Worker 子进程仍固定使用 0-3，两个进程组共享 16 GiB 上限。请确认两组 CPU 都可用。
+
+默认使用内存版 Crew、Tide 和直连模拟模型。可独立启用以下两条联测路径。
+
+- 网关联测需要专用的本机 Quay 和 Weir。让 Quay 将 `/v1/` 转发给 Weir，Weir 的 `test` 模型只路由到 Anthropic 兼容的 `http://127.0.0.1:24084`，禁用外部回退。设置 `FLEET_LOAD_GATEWAY_PORT` 为 Quay 监听端口，通过环境注入临时 `FLEET_LOAD_GATEWAY_KEY`。模拟上游由测试程序启动，可用 `FLEET_LOAD_UPSTREAM_PORT` 修改端口。核对 Weir 用量表的成功记录增量与测试调用数。
+- 设置 `FLEET_LOAD_POSTGRES=1` 和 `FLEET_TEST_DATABASE_URL`，可让 Hub 通过 Cask 使用 PostgreSQL 存储 Crew 和 Tide 数据。使用可丢弃的独立测试库，测试会创建并清理临时 schema，运行期间持有数据库级 Fleet 协调锁。
+
+模型模拟 100 ms 延迟，输入和输出正文各 1 KiB。延迟从中台提交到收到完成事件，包括排队。Worker 的 PSS、各进程峰值 RSS 之和与 CPU 单独统计，Hub、模拟服务及压测程序共用一个进程，另列 PSS。另起的网关和数据库不计入测试组资源。上述负载未覆盖真实模型、长历史、跨机网络和沙箱执行。
