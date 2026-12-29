@@ -96,13 +96,23 @@ func run(ctx context.Context) (result error) {
 	if err != nil {
 		return errs.Wrap(err, "root")
 	}
-	exe, err := exec.LookPath(cfg.Keel)
-	if err != nil {
-		return err
-	}
-	exe, err = filepath.Abs(exe)
-	if err != nil {
-		return err
+	var exe string
+	switch cfg.Runtime {
+	case "process":
+		exe, err = exec.LookPath(cfg.Keel)
+		if err != nil {
+			return err
+		}
+		exe, err = filepath.Abs(exe)
+		if err != nil {
+			return err
+		}
+	case "shared":
+		if cfg.MaxRuns < 1 || cfg.MaxRuns > 256 {
+			return errors.New("max-runs must be between 1 and 256")
+		}
+	default:
+		return errors.New("runtime must be process or shared")
 	}
 	if !filepath.IsAbs(cfg.Data) {
 		return errors.New("provide an absolute -data directory")
@@ -130,11 +140,14 @@ func run(ctx context.Context) (result error) {
 		return errs.Wrap(err, "lock data directory")
 	}
 	start := runner.New(exe, dir)
+	if cfg.Runtime == "shared" {
+		start = runner.Shared(dir, cfg.MaxRuns, start)
+	}
 	if cfg.Worker != "" {
 		if cfg.JobGrants != "" {
 			return errors.New("job grants are only available on the coordinator")
 		}
-		node := core.Node{Capacity: cfg.Capacity, Models: s.Models, Templates: s.Templates}
+		node := core.Node{Shared: cfg.Runtime == "shared", Capacity: cfg.Capacity, Models: s.Models, Templates: s.Templates}
 		if os.Getenv("FLEET_BERTH_URL") != "" {
 			node.BerthBindings, err = identity.BerthBindings(dir)
 			if err != nil {

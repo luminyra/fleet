@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math/rand/v2"
 	"net/http"
 	"strings"
 	"time"
@@ -21,14 +22,22 @@ func Run(ctx context.Context, baseURL, token string, node core.Node, start core.
 	if !identity.Endpoint(baseURL) {
 		return errors.New("Crew endpoint requires HTTPS or loopback HTTP")
 	}
-	if node.Capacity < 1 || node.Capacity > 256 || len(node.Models) == 0 || start == nil {
+	if !validCapacity(node) || len(node.Models) == 0 || start == nil {
 		return errors.New("invalid worker configuration")
 	}
 	source, err := identity.Worker(token)
 	if err != nil {
 		return err
 	}
-	client := &http.Client{Transport: &seal.Transport{Source: source}, Timeout: 6 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	transport := &seal.Transport{Source: source}
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && node.Shared {
+		pool := base.Clone()
+		pool.MaxIdleConnsPerHost = node.Capacity
+		pool.MaxIdleConns = node.Capacity
+		defer pool.CloseIdleConnections()
+		transport.Base = pool
+	}
+	client := &http.Client{Transport: transport, Timeout: 6 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	defer client.CloseIdleConnections()
 	w := crew.Worker{URL: strings.TrimSuffix(baseURL, "/"), Info: node, Client: client, Concurrency: node.Capacity,
 		Header: make(http.Header), DrainTimeout: 14 * time.Second}
@@ -41,16 +50,20 @@ func Run(ctx context.Context, baseURL, token string, node core.Node, start core.
 		defer cancel()
 		stop := context.AfterFunc(ctx, cancel)
 		defer stop()
-		return nil, serve(lifetime, &w, job, l, start)
+		return nil, serve(lifetime, &w, job, l, start, node.Shared && l.Config.Template == "" && l.Config.BerthMachineID == "")
 	}
 	return w.Run(ctx)
 }
 
-func serve(ctx context.Context, w *crew.Worker, job *crew.Job, l launch, start core.Start) error {
+func serve(ctx context.Context, w *crew.Worker, job *crew.Job, l launch, start core.Start, shared bool) error {
 	// Keep draining output until Wait returns, including sandbox cleanup on
 	// both stop and unexpected exit. A broken transport cancels and stops the
 	// child instead of allowing a disconnected agent to keep running.
-	events := make(chan core.Event, 128)
+	buffer := 128
+	if shared {
+		buffer = 16
+	}
+	events := make(chan core.Event, buffer)
 	drop, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancel()
 	proc, err := start(l.ID, l.Config, func(e core.Event) {
@@ -80,6 +93,7 @@ func serve(ctx context.Context, w *crew.Worker, job *crew.Job, l launch, start c
 	}()
 	var next time.Time
 	stopping := false
+	busy := false
 	for ctx.Err() == nil {
 		in := report{ID: job.ID, Delivery: job.Delivery, PID: proc.PID()}
 		select {
@@ -93,9 +107,30 @@ func serve(ctx context.Context, w *crew.Worker, job *crew.Job, l launch, start c
 			}
 			next = time.Now().Add(2 * time.Second)
 		}
-		for n := min(len(events), 16); n > 0; n-- {
+		// Most shared runs wait for a slot. Park locally until output arrives,
+		// staggering empty polls while staying within the four-second input deadline.
+		if shared && (busy || stopping) && !in.Flush && len(events) == 0 {
+			select {
+			case event := <-events:
+				in.Events = append(in.Events, event)
+			case <-ctx.Done():
+				return errLost
+			case <-exited:
+				in.Flush = true
+			case <-time.After(time.Second + rand.N(time.Second)):
+			}
+		}
+		for n := min(len(events), 16-len(in.Events)); n > 0; n-- {
 			in.Events = append(in.Events, <-events)
 		}
+		for _, event := range in.Events {
+			switch event.Type {
+			case "run.completed", "run.failed", "run.aborted":
+				busy = false
+			}
+		}
+		in.Idle = shared && !busy && !stopping
+		in.NoWait = shared && !in.Idle && len(in.Events) > 0
 		cmd, err := exchange(ctx, w, in)
 		if err != nil {
 			return errLost
@@ -111,6 +146,7 @@ func serve(ctx context.Context, w *crew.Worker, job *crew.Job, l launch, start c
 		}
 		switch cmd.Op {
 		case "prompt":
+			busy = true
 			err = proc.Prompt(cmd.Text)
 		case "abort":
 			err = proc.Abort()

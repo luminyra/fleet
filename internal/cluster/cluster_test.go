@@ -30,7 +30,9 @@ func (f *fake) Sample() (core.Sample, error) {
 	return core.Sample{At: time.Now(), RSS: 123456, Processes: 1}, nil
 }
 func (f *fake) Prompt(text string) error {
-	f.emit(core.Event{Type: "user.message", Text: text})
+	if text != "queued" {
+		f.emit(core.Event{Type: "user.message", Text: text})
+	}
 	return nil
 }
 func (f *fake) Abort() error { f.emit(core.Event{Type: "run.aborted"}); return nil }
@@ -61,7 +63,7 @@ func testTwoWorkers(t *testing.T, open func(map[string]string) (*Hub, error)) {
 	}()
 	for i, key := range []string{a, b} {
 		id := []string{"a", "b"}[i]
-		node := core.Node{Capacity: 1, Models: []string{"demo"}}
+		node := core.Node{Capacity: 1, Models: []string{"demo"}, Shared: i == 0}
 		if i == 1 {
 			node.Templates = []string{"py"}
 			node.BerthBindings = map[string]string{"sandbox": "machine_demo"}
@@ -129,6 +131,9 @@ func testTwoWorkers(t *testing.T, open func(map[string]string) (*Hub, error)) {
 	if want("node.assigned").AssignedNode != "a" || want("ready").Session != "ordinary" || p.PID() != 100 {
 		t.Fatal("bad ordinary placement")
 	}
+	if nodes := h.Nodes(); nodes[0].Active != 1 || nodes[1].Active != 1 {
+		t.Fatalf("active counts: %+v", nodes)
+	}
 	if s, e := p.Sample(); e != nil || s.RSS != 123456 {
 		t.Fatal(s, e)
 	}
@@ -142,6 +147,16 @@ func testTwoWorkers(t *testing.T, open func(map[string]string) (*Hub, error)) {
 		t.Fatal(err)
 	}
 	want("run.aborted")
+	// A shared agent waiting for a slot produces no events until aborted.
+	if err := p.Prompt("queued"); err != nil {
+		t.Fatal(err)
+	}
+	begin := time.Now()
+	if err := p.Abort(); err != nil {
+		t.Fatal(err)
+	}
+	want("run.aborted")
+	t.Logf("queued abort took %s", time.Since(begin))
 	if err := p.Stop(); err != nil {
 		t.Fatal(err)
 	}
@@ -167,6 +182,9 @@ func testTwoWorkers(t *testing.T, open func(map[string]string) (*Hub, error)) {
 		}
 	case <-time.After(8 * time.Second):
 		t.Fatal("lost worker was not reaped")
+	}
+	if nodes := h.Nodes(); nodes[0].Active != 0 || nodes[1].Active != 1 {
+		t.Fatalf("counts after worker loss: %+v", nodes)
 	}
 	if err := sandbox.Stop(); err != nil {
 		t.Fatal(err)
@@ -207,5 +225,16 @@ func TestPostgresConfigRejected(t *testing.T) {
 				t.Fatal("invalid PostgreSQL configuration was accepted or disclosed")
 			}
 		})
+	}
+}
+
+func TestSharedCapacity(t *testing.T) {
+	if !validCapacity(core.Node{Shared: true, Capacity: 1024}) {
+		t.Fatal("shared capacity rejected")
+	}
+	for _, node := range []core.Node{{Capacity: 257}, {Shared: true, Capacity: 1025}, {Shared: true, Capacity: 257, Templates: []string{"sh"}}, {Shared: true, Capacity: 257, BerthBindings: map[string]string{"a": "machine_test"}}} {
+		if validCapacity(node) {
+			t.Fatal("unexpected capacity", node)
+		}
 	}
 }

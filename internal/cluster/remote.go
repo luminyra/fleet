@@ -10,6 +10,7 @@ import (
 
 	"github.com/luminyra/crew"
 	"github.com/luminyra/fleet/internal/core"
+	"github.com/luminyra/tide"
 )
 
 type instruction struct {
@@ -22,6 +23,8 @@ type report struct {
 	Delivery int64
 	PID      int
 	Flush    bool
+	Idle     bool `json:",omitempty"`
+	NoWait   bool `json:",omitempty"`
 	Events   []core.Event
 	Sample   *core.Sample
 }
@@ -84,34 +87,69 @@ func (p *remote) Stop() error {
 	}
 }
 
+// A commit can run while reserve or Close holds h.mu. Wake the watcher
+// without blocking the observer or trusting the order of notifications.
+func (h *Hub) observe(ctx context.Context, t tide.Transition) {
+	h.history.observe(ctx, t)
+	if t.Kind != "crew:"+kind || (!t.Finished && crew.State(t.To) != crew.Unknown) {
+		return
+	}
+	if wake, ok := h.watchers.Load(t.ID); ok {
+		select {
+		case wake.(chan struct{}) <- struct{}{}:
+		default:
+		}
+	}
+}
+
 // A disconnected interactive session cannot be safely replayed. Wait for a
 // confirmed clean exit before allowing an operator's restart to proceed.
 func (p *remote) watch() {
+	wake := make(chan struct{}, 1)
+	p.hub.watchers.Store(p.id, wake)
 	defer func() {
+		p.hub.watchers.Delete(p.id)
 		p.hub.mu.Lock()
 		delete(p.hub.active, p.id)
+		p.hub.counts[p.node]--
 		p.hub.mu.Unlock()
 		close(p.done)
 	}()
-	ticker := time.NewTicker(200 * time.Millisecond)
-	defer ticker.Stop()
-	for range ticker.C {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		cmd, err := p.hub.crew.Get(ctx, kind, p.id)
-		cancel()
-		if err != nil || cmd.Finished() || cmd.State == crew.Unknown {
-			if err != nil || cmd.State != crew.Succeeded {
-				p.err = errLost
+	// Check once after registration in case a fast failure preceded Store.
+	// Each exchange already verifies the command, including idle polls every
+	// three seconds. Only recheck on a transition or a gap in those reports.
+	const fallback = 4 * time.Second
+	timer := time.NewTimer(fallback)
+	defer timer.Stop()
+	check := true
+	for {
+		if check {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			cmd, err := p.hub.crew.Get(ctx, kind, p.id)
+			cancel()
+			if err != nil || cmd.Finished() || cmd.State == crew.Unknown {
+				if err != nil || cmd.State != crew.Succeeded {
+					p.err = errLost
+				}
+				return
 			}
-			return
 		}
 		p.mu.Lock()
-		stale := time.Since(p.seen) > 15*time.Second
+		remaining := 15*time.Second - time.Since(p.seen)
 		p.mu.Unlock()
-		if stale {
+		if remaining <= 0 {
 			p.cancel()
 			p.err = errLost
 			return
+		}
+		timer.Reset(min(fallback, remaining))
+		select {
+		case <-wake:
+			check = true
+		case <-timer.C:
+			p.mu.Lock()
+			check = time.Since(p.seen) >= fallback
+			p.mu.Unlock()
 		}
 	}
 }
@@ -155,7 +193,23 @@ func (h *Hub) exchange(w http.ResponseWriter, r *http.Request, node string) {
 		p.emit(e)
 	}
 	var out instruction
-	if !in.Flush {
+	if !in.Flush && in.NoWait && len(in.Events) > 0 {
+		// Shared workers wait for output locally. Deliver any pending input
+		// now so the next event can be reported without a polling delay.
+		select {
+		case <-p.done:
+			w.WriteHeader(410)
+			return
+		case out = <-p.input:
+		default:
+		}
+	} else if !in.Flush {
+		// Idle shared agents have no asynchronous output. Commands still wake
+		// the poll immediately. Stay below the worker's six-second HTTP timeout.
+		wait := 400 * time.Millisecond
+		if in.Idle {
+			wait = 3 * time.Second
+		}
 		select {
 		case <-p.done:
 			w.WriteHeader(410)
@@ -163,7 +217,7 @@ func (h *Hub) exchange(w http.ResponseWriter, r *http.Request, node string) {
 		case <-r.Context().Done():
 			return
 		case out = <-p.input:
-		case <-time.After(400 * time.Millisecond):
+		case <-time.After(wait):
 		}
 	}
 	w.Header().Set("Cache-Control", "no-store")

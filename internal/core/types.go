@@ -11,6 +11,7 @@ import (
 
 // Node advertises a worker's allowed models and sandbox templates.
 type Node struct {
+	Shared        bool              `json:"shared,omitempty"`
 	BerthBindings map[string]string `json:"berthBindings,omitempty"`
 	ID            string            `json:"id"`
 	Online        bool              `json:"online"`

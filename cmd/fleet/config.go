@@ -12,6 +12,8 @@ import (
 // the corresponding FLEET_*_FILE variables.
 type config struct {
 	Worker    string `flag:"worker" usage:"outbound Fleet Crew URL including /crew (worker mode)"`
+	Runtime   string `flag:"runtime" default:"process" usage:"ordinary agents: process or shared"`
+	MaxRuns   int    `flag:"max-runs" default:"32" usage:"concurrent shared Keel runs"`
 	Capacity  int    `flag:"capacity" default:"4" usage:"worker concurrency"`
 	Templates string `flag:"templates" usage:"allowed Atoll templates, comma-separated"`
 	Listen    string `flag:"listen" default:"127.0.0.1:8742" usage:"loopback listen address"`

@@ -31,15 +31,17 @@ var errLost = errors.New("remote process unavailable")
 
 type Hub struct {
 	http.Handler
-	crew    *crew.Hub
-	history history
-	storage *postgres
-	mu      sync.Mutex
-	active  map[string]*remote
-	ids     []string
-	closed  atomic.Bool
-	cancel  context.CancelFunc
-	wg      sync.WaitGroup
+	crew     *crew.Hub
+	history  history
+	storage  *postgres
+	mu       sync.Mutex
+	active   map[string]*remote
+	counts   map[string]int // active processes by node, guarded by mu
+	watchers sync.Map       // command ID -> chan struct{}, independent of mu during commits
+	ids      []string
+	closed   atomic.Bool
+	cancel   context.CancelFunc
+	wg       sync.WaitGroup
 }
 
 func New(tokens map[string]string) (*Hub, error) {
@@ -47,7 +49,7 @@ func New(tokens map[string]string) (*Hub, error) {
 }
 
 func newHub(startup context.Context, tokens map[string]string, storage *postgres) (*Hub, error) {
-	h := &Hub{active: make(map[string]*remote), storage: storage}
+	h := &Hub{active: make(map[string]*remote), counts: make(map[string]int), storage: storage}
 	identify, err := workerAuth(tokens)
 	if err != nil {
 		return nil, err
@@ -66,7 +68,7 @@ func newHub(startup context.Context, tokens map[string]string, storage *postgres
 	} else {
 		processes, executors = storage.processes, storage.executors
 	}
-	engine, err := tide.New(processes, tide.Config{Observe: h.history.observe})
+	engine, err := tide.New(processes, tide.Config{Observe: h.observe})
 	if err != nil {
 		return nil, err
 	}
@@ -145,32 +147,33 @@ func (h *Hub) Close() error {
 func (h *Hub) Nodes() []core.Node {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.nodes()
+	return h.nodes(h.ids)
 }
 
-func (h *Hub) nodes() []core.Node {
+func (h *Hub) nodes(ids []string) []core.Node {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	nodes := make([]core.Node, 0, len(h.ids))
-	for _, id := range h.ids {
+	nodes := make([]core.Node, 0, len(ids))
+	for _, id := range ids {
 		n := core.Node{ID: id}
 		ex, err := h.crew.Executor(ctx, id)
 		if err == nil && json.Unmarshal(ex.Info, &n) == nil {
-			n.Online = ex.Online && !ex.Draining && n.Capacity > 0 && n.Capacity <= 256
+			n.Online = ex.Online && !ex.Draining && validCapacity(n)
 			n.LastSeen = ex.Seen
 		} else {
 			n = core.Node{}
 		}
 		n.ID = id
-		n.Active = 0
-		for _, p := range h.active {
-			if p.node == id {
-				n.Active++
-			}
-		}
+		n.Active = h.counts[id]
 		nodes = append(nodes, n)
 	}
 	return nodes
+}
+
+// Only dedicated shared workers may exceed the subprocess ceiling.
+func validCapacity(n core.Node) bool {
+	return n.Capacity > 0 && (n.Capacity <= 256 ||
+		n.Shared && len(n.Templates) == 0 && len(n.BerthBindings) == 0 && n.Capacity <= 1024)
 }
 
 func supports(n core.Node, id string, c core.Config) bool {
@@ -192,8 +195,15 @@ func (h *Hub) reserve(id string, c core.Config, emit func(core.Event)) (*remote,
 		return nil, ErrUnavailable
 	}
 	var chosen core.Node
-	for _, n := range h.nodes() {
-		if !n.Online || n.Active >= n.Capacity || (c.Node != "auto" && c.Node != n.ID) || !supports(n, id, c) {
+	ids := h.ids
+	if c.Node != "auto" {
+		if _, ok := slices.BinarySearch(ids, c.Node); !ok {
+			return nil, ErrUnavailable
+		}
+		ids = []string{c.Node}
+	}
+	for _, n := range h.nodes(ids) {
+		if !n.Online || n.Active >= n.Capacity || !supports(n, id, c) {
 			continue
 		}
 		if chosen.ID == "" || n.Active*chosen.Capacity < chosen.Active*n.Capacity {
@@ -212,6 +222,7 @@ func (h *Hub) reserve(id string, c core.Config, emit func(core.Event)) (*remote,
 	}
 	p := &remote{hub: h, id: cmd.ID, node: chosen.ID, emit: emit, ready: make(chan struct{}), done: make(chan struct{}), input: make(chan instruction), seen: time.Now()}
 	h.active[p.id] = p
+	h.counts[p.node]++
 	h.wg.Go(p.watch)
 	return p, nil
 }
