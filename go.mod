@@ -10,7 +10,7 @@ require (
 	github.com/luminyra/cask/postgres v0.1.0
 	github.com/luminyra/codec v0.7.1
 	github.com/luminyra/conf v0.7.0
-	github.com/luminyra/crew v0.6.2-0.20261229093704-427c3af1a14d
+	github.com/luminyra/crew v0.6.2
 	github.com/luminyra/errs v0.2.0
 	github.com/luminyra/keel v0.7.1
 	github.com/luminyra/loom v0.7.1
@@ -18,7 +18,7 @@ require (
 	github.com/luminyra/seal v0.11.0
 	github.com/luminyra/sl v0.7.1
 	github.com/luminyra/srv v0.10.0
-	github.com/luminyra/tide v0.5.2-0.20261229093704-9c91bf118892
+	github.com/luminyra/tide v0.6.0
 	github.com/luminyra/trans v0.8.1
 	github.com/luminyra/veil v0.1.0
 	github.com/luminyra/veto v0.4.1
