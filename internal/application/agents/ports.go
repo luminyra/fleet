@@ -10,6 +10,15 @@ import (
 	"github.com/luminyra/fleet/internal/domain/agent"
 )
 
+// BatchQueue schedules bounded, operator-confirmed supervisor commands.
+type BatchQueue interface {
+	PreviewBatch(context.Context, agent.BatchSelection) (agent.BatchPreview, error)
+	SubmitBatch(context.Context, string) (agent.Batch, error)
+	CancelBatch(context.Context, string) error
+	Batches() []agent.Batch
+	BatchDetails(string, int, int) (agent.BatchRecord, error)
+}
+
 // CatalogStore is the outbound persistence and action-audit port for the
 // agent catalog (implemented by PostgreSQL+Wake or local file adapters).
 type CatalogStore interface {

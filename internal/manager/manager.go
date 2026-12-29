@@ -26,6 +26,8 @@ var (
 )
 
 type Manager struct {
+	controls     *persistence.Controls
+	batches      batchQueue
 	tasks        *taskhistory.Store
 	recording    sync.WaitGroup
 	dir          string
@@ -42,7 +44,8 @@ type Manager struct {
 }
 
 type entry struct {
-	taskID string
+	generation uint64
+	taskID     string
 	core.Agent
 	command bool
 	process core.Process
@@ -151,6 +154,7 @@ func (m *Manager) change(ctx context.Context, id string, c *core.Config) (core.A
 	if agent.ConfigResetsHistory(toDomainConfig(a.Config), toDomainConfig(*c)) {
 		a.Agent = core.Agent{ID: id, Status: agent.StatusStopped}
 	}
+	a.generation++
 	a.Config = *c
 	return snapshot(a.Agent), nil
 }
@@ -161,7 +165,11 @@ func (m *Manager) Action(id, action, text string) error {
 	return m.ActionContext(context.Background(), id, action, text)
 }
 
-func (m *Manager) ActionContext(ctx context.Context, id, action, text string) (err error) {
+func (m *Manager) ActionContext(ctx context.Context, id, action, text string) error {
+	return m.actionContext(ctx, id, action, text, nil)
+}
+
+func (m *Manager) actionContext(ctx context.Context, id, action, text string, expected *batchTarget) (err error) {
 	m.gate.RLock()
 	defer m.gate.RUnlock()
 	m.mu.Lock()
@@ -170,7 +178,7 @@ func (m *Manager) ActionContext(ctx context.Context, id, action, text string) (e
 		m.mu.Unlock()
 		return ErrNotFound
 	}
-	if m.closed || a.command {
+	if m.closed || a.command || expected != nil && (*expected != batchSnapshot(a) || !eligible(a, action)) {
 		m.mu.Unlock()
 		return ErrConflict
 	}
@@ -272,6 +280,7 @@ func (m *Manager) TaskHistory(ctx context.Context, q task.Query) (task.Page, err
 func (m *Manager) launch(a *entry) error {
 	m.mu.Lock()
 	done := make(chan struct{})
+	a.generation++
 	a.done = done
 	a.Status = agent.StatusStarting
 	a.Session, a.SandboxID, a.AssignedNode = "", "", ""
@@ -400,6 +409,7 @@ func (m *Manager) stop(a *entry) error {
 }
 
 func (m *Manager) Close() error {
+	m.batches.shutdown()
 	m.gate.Lock()
 	defer m.gate.Unlock()
 	m.mu.Lock()

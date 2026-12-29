@@ -237,6 +237,12 @@ func run(ctx context.Context) (result error) {
 	if err != nil {
 		return err
 	}
+	if hub != nil {
+		if err := hub.BindPolicies(ctx, s.Manager.Controls()); err != nil {
+			_ = s.Manager.Close()
+			return err
+		}
+	}
 	mux.Handle("/api/", s.Handler())
 	mux.Handle("GET /startz", app.StartedHandler())
 	mux.Handle("GET /readyz", app.ReadyHandler())

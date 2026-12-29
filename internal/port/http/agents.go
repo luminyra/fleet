@@ -36,6 +36,7 @@ type AdminAuth struct {
 // AdminOptions configures transport-level authentication and optional telemetry
 // exposition for the operator HTTP API.
 type AdminOptions struct {
+	Batches   agents.BatchQueue
 	Auth      func() AdminAuth
 	Telemetry http.Handler
 }
@@ -64,6 +65,9 @@ func (h *agentsHTTP) handler() http.Handler {
 		mux.HandleFunc("GET /api/tug", h.tug)
 	}
 	mux.HandleFunc("GET /api/info", h.info)
+	if h.opts.Batches != nil {
+		h.registerBatches(mux)
+	}
 	mux.HandleFunc("POST /api/nodes/{node}/{action}", h.admission)
 	mux.HandleFunc("GET /api/agents", h.listAgents)
 	mux.HandleFunc("GET /api/tasks", h.tasks)
@@ -173,7 +177,9 @@ func (h *agentsHTTP) admission(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *agentsHTTP) info(w http.ResponseWriter, _ *http.Request) {
-	reply(w, http.StatusOK, h.queries.Info())
+	info := h.queries.Info()
+	info.Batches = h.opts.Batches != nil
+	reply(w, http.StatusOK, info)
 }
 
 func (h *agentsHTTP) crew(w http.ResponseWriter, r *http.Request) {

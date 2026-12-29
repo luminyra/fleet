@@ -10,9 +10,53 @@ import (
 	"testing"
 
 	"github.com/luminyra/fleet/internal/core"
+	"github.com/luminyra/fleet/internal/domain/agent"
 	"github.com/luminyra/fleet/internal/manager"
 	"github.com/luminyra/wake"
 )
+
+func TestPostgresControlRecovery(t *testing.T) {
+	dsn, ctx, dir := testSchema(t), t.Context(), t.TempDir()
+	open := func() (*Hub, *manager.Manager) {
+		t.Helper()
+		h, err := NewPostgres(ctx, map[string]string{"east": strings.Repeat("e", 32)}, dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { h.Close() })
+		m, err := manager.Open(ctx, dir, nil, h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { m.Close() })
+		if err := h.BindPolicies(ctx, m.Controls()); err != nil {
+			t.Fatal(err)
+		}
+		return h, m
+	}
+	h, m := open()
+	if err := m.Controls().SavePolicy(ctx, "east", agent.Admission{Limit: 7}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.BindPolicies(ctx, m.Controls()); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.SetAdmission("east", "pause", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Controls().SaveBatch(ctx, agent.BatchRecord{Batch: agent.Batch{ID: "pg", Action: "start", Status: "running", Total: 3}}); err != nil {
+		t.Fatal(err)
+	}
+	m.Close()
+	h.Close()
+	h2, m2 := open()
+	if a := h2.Nodes()[0].Admission; !a.Persistent || !a.Paused || a.Limit != 7 {
+		t.Fatalf("policy: %+v", a)
+	}
+	if records := m2.Batches(); len(records) != 1 || records[0].Status != "interrupted" {
+		t.Fatalf("batches: %+v", records)
+	}
+}
 
 func TestPostgresCatalog(t *testing.T) {
 	dsn := testSchema(t)

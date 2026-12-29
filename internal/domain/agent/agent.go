@@ -105,11 +105,12 @@ type Node struct {
 // Admission reports coordinator-local placement controls and startup counters.
 // Limit zero follows the registered capacity. Starting is included in Active.
 type Admission struct {
-	Paused   bool   `json:"paused"`
-	Limit    int    `json:"limit"`
-	Starting int    `json:"starting"`
-	Failures uint64 `json:"failures"`
-	Timeouts uint64 `json:"timeouts"`
+	Persistent bool   `json:"persistent,omitempty"`
+	Paused     bool   `json:"paused"`
+	Limit      int    `json:"limit"`
+	Starting   int    `json:"starting"`
+	Failures   uint64 `json:"failures"`
+	Timeouts   uint64 `json:"timeouts"`
 }
 
 // EffectiveCapacity applies operator controls without revoking existing slots.
@@ -128,6 +129,7 @@ func (a *Admission) EffectiveCapacity(capacity int) int {
 
 // Info describes the coordinator's static and dynamic placement capabilities.
 type Info struct {
+	Batches   bool     `json:"batches,omitempty"`
 	Storage   string   `json:"storage"`
 	Root      string   `json:"root"`
 	Models    []string `json:"models"`

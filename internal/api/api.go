@@ -92,6 +92,10 @@ func (s *Server) Queries() agents.Queries {
 
 // Handler returns the inbound HTTP handler for /api/* delegating to Commands and Queries.
 func (s *Server) Handler() http.Handler {
+	var batches agents.BatchQueue
+	if s.Manager != nil {
+		batches = s.Manager
+	}
 	return porthttp.AgentsHandler(s.Commands(), s.Queries(), porthttp.AdminOptions{
 		Auth: func() porthttp.AdminAuth {
 			return porthttp.AdminAuth{
@@ -101,6 +105,7 @@ func (s *Server) Handler() http.Handler {
 			}
 		},
 		Telemetry: s.Telemetry,
+		Batches:   batches,
 	})
 }
 

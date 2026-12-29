@@ -95,6 +95,10 @@ func matches(a *core.Agent, q string) bool {
 	return false
 }
 
+func inScope(a *core.Agent, node, status, q string) bool {
+	return (node == "" || a.AssignedNode == node) && (status == "" || a.Status == status) && matches(a, q)
+}
+
 // Page scans the authoritative in-memory supervisor catalog, then snapshots only
 // the requested rows. The summary always describes the entire catalog.
 func (m *Manager) Page(req agent.PageRequest) AgentPage {
@@ -107,7 +111,7 @@ func (m *Manager) Page(req agent.PageRequest) AgentPage {
 	var rows []*core.Agent
 	for _, a := range m.agents {
 		p.Summary.add(&a.Agent, now)
-		if (req.AssignedNode == "" || a.AssignedNode == req.AssignedNode) && (status == "" || a.Status == status) && matches(&a.Agent, q) {
+		if inScope(&a.Agent, req.AssignedNode, status, q) {
 			rows = append(rows, &a.Agent)
 		}
 	}

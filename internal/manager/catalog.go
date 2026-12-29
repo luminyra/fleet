@@ -50,6 +50,12 @@ func Open(ctx context.Context, dataDir string, start core.Start, hub Coordinator
 	if err == nil {
 		m.tasks, err = taskhistory.Open(ctx, historyDB)
 	}
+	if err == nil {
+		m.controls, err = persistence.OpenControls(ctx, historyDB, m.pg)
+	}
+	if err == nil {
+		m.batches.records, err = m.controls.Recover(ctx)
+	}
 	if err != nil {
 		if m.localHistory != nil {
 			_ = m.localHistory.Close()
@@ -61,6 +67,8 @@ func Open(ctx context.Context, dataDir string, start core.Start, hub Coordinator
 	}
 	return m, nil
 }
+
+func (m *Manager) Controls() *persistence.Controls { return m.controls }
 
 // save atomically publishes the next catalog before changing live state.
 // Config is deliberately the only persisted field, excluding conversation data.

@@ -12,6 +12,7 @@ type AuditQuery struct {
 // AuditEntry exposes only operation metadata, independent of any optional
 // details or client information attached to the underlying Wake event.
 type AuditEntry struct {
+	BatchID   string    `json:"batchId,omitempty"`
 	NodeID    string    `json:"nodeId,omitempty"`
 	ID        string    `json:"id"`
 	At        time.Time `json:"at"`

@@ -110,7 +110,7 @@ func (s *AuditTrail) Query(ctx context.Context, f agent.AuditQuery) (agent.Audit
 		return empty, agent.ValidationError{Msg: "invalid audit pagination"}
 	}
 	switch f.Action {
-	case "node.pause", "node.resume", "node.limit", "node.reset", "", "agent.create", "agent.update", "agent.delete", "agent.import", "agent.start", "agent.stop", "agent.restart", "agent.prompt", "agent.abort":
+	case "batch.start", "batch.stop", "batch.cancel", "batch.retry", "node.pause", "node.resume", "node.limit", "node.reset", "", "agent.create", "agent.update", "agent.delete", "agent.import", "agent.start", "agent.stop", "agent.restart", "agent.prompt", "agent.abort":
 	default:
 		return empty, agent.ValidationError{Msg: "unknown audit action"}
 	}
@@ -141,7 +141,9 @@ func (s *AuditTrail) Query(ctx context.Context, f agent.AuditQuery) (agent.Audit
 	out := agent.AuditPage{Storage: s.mode, Items: make([]agent.AuditEntry, 0, len(p.Events)), NextCursor: p.Next}
 	for _, r := range p.Events {
 		row := agent.AuditEntry{ID: r.ID, At: r.OccurredAt, ActorID: r.Actor.ID, ActorKind: string(r.Actor.Kind), Action: r.Action, Outcome: string(r.Outcome)}
-		if r.Resource.Type == "node" {
+		if r.Resource.Type == "batch" {
+			row.BatchID = r.Resource.ID
+		} else if r.Resource.Type == "node" {
 			row.NodeID = r.Resource.ID
 		} else {
 			row.AgentID = r.Resource.ID

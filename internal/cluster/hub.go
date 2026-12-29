@@ -38,6 +38,7 @@ type Hub struct {
 	mu        sync.Mutex
 	active    map[string]*remote
 	admission map[string]*agent.Admission
+	policies  PolicyStore
 	counts    map[string]int // active processes by node, guarded by mu
 	watchers  sync.Map       // command ID -> chan struct{}, independent of mu during commits
 	ids       []string
@@ -179,15 +180,36 @@ func (h *Hub) nodes(ids []string) []core.Node {
 	return nodes
 }
 
+type PolicyStore interface {
+	LoadPolicies(context.Context) (map[string]agent.Admission, error)
+	SavePolicy(context.Context, string, agent.Admission) error
+}
+
+// BindPolicies restores only configured nodes, before accepting reservations.
+func (h *Hub) BindPolicies(ctx context.Context, store PolicyStore) error {
+	states, err := store.LoadPolicies(ctx)
+	if err != nil {
+		return err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for id, state := range h.admission {
+		state.Paused, state.Limit, state.Persistent = states[id].Paused, states[id].Limit, true
+	}
+	h.policies = store
+	return nil
+}
+
 // SetAdmission serializes operator changes with both automatic and pinned
 // reservations. It never revokes running or already reserved slots.
 func (h *Hub) SetAdmission(id, action string, limit int) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	state := h.admission[id]
-	if state == nil {
+	current := h.admission[id]
+	if current == nil {
 		return agent.ValidationError{Msg: "unknown node"}
 	}
+	state := *current
 	switch action {
 	case "pause":
 		state.Paused = true
@@ -204,6 +226,12 @@ func (h *Hub) SetAdmission(id, action string, limit int) error {
 	default:
 		return agent.ErrUnknownAction
 	}
+	if h.policies != nil {
+		if err := h.policies.SavePolicy(context.Background(), id, state); err != nil {
+			return err
+		}
+	}
+	*current = state
 	return nil
 }
 
