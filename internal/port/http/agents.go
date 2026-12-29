@@ -119,7 +119,7 @@ func (h *agentsHTTP) handler() http.Handler {
 				fail(w, http.StatusUnauthorized, "invalid token")
 				return
 			}
-			if id.IsMachine() || !slices.Contains(id.Roles, "fleet_admin") {
+			if id.IsMachine() || !id.HasRole("fleet_admin") {
 				fail(w, http.StatusForbidden, "fleet_admin required")
 				return
 			}

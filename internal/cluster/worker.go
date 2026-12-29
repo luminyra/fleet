@@ -14,6 +14,7 @@ import (
 	"github.com/luminyra/fleet/internal/core"
 	"github.com/luminyra/fleet/internal/identity"
 	"github.com/luminyra/seal"
+	"github.com/luminyra/trans"
 )
 
 // Run connects outbound only. The caller's start validates the worker's
@@ -169,29 +170,38 @@ func serve(ctx context.Context, w *crew.Worker, idleClient *http.Client, job *cr
 	return errLost
 }
 
+// An interactive prompt can fill a 64 KiB request. The hub's JSON encoder
+// can expand one byte (e.g. '<') to a six-byte escape in the instruction.
+const maxInstructionBytes = 512 << 10
+
 func exchange(ctx context.Context, w *crew.Worker, client *http.Client, in report) (instruction, error) {
-	var cmd instruction
 	b, err := json.Marshal(in)
 	if err != nil {
-		return cmd, err
+		return instruction{}, err
 	}
 	req, err := http.NewRequestWithContext(ctx, "POST", w.URL+"/v1/exchange", bytes.NewReader(b))
 	if err != nil {
-		return cmd, err
+		return instruction{}, err
 	}
 	req.Header = w.Header.Clone()
 	req.Header.Set("Content-Type", "application/json")
 	res, err := client.Do(req)
 	if err != nil {
-		return cmd, err
+		return instruction{}, err
 	}
 	defer res.Body.Close()
 	if in.LongPoll && res.StatusCode == http.StatusNoContent {
-		return cmd, nil
+		return instruction{}, nil
 	}
-	if res.StatusCode != 200 {
-		return cmd, errLost
+	if res.StatusCode != http.StatusOK {
+		return instruction{}, errLost
 	}
-	err = json.NewDecoder(res.Body).Decode(&cmd)
-	return cmd, err
+	var cmd *instruction
+	if err := (trans.JSONBody{MaxBytes: maxInstructionBytes}).Decode(res.Body, &cmd); err != nil {
+		return instruction{}, err
+	}
+	if cmd == nil {
+		return instruction{}, errLost
+	}
+	return *cmd, nil
 }

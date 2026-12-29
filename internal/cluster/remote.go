@@ -12,6 +12,7 @@ import (
 	"github.com/luminyra/crew"
 	"github.com/luminyra/fleet/internal/core"
 	"github.com/luminyra/tide"
+	"github.com/luminyra/trans"
 )
 
 type instruction struct {
@@ -164,7 +165,7 @@ func (p *remote) watch() {
 
 func (h *Hub) exchange(w http.ResponseWriter, r *http.Request, node string) {
 	var in report
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20)).Decode(&in) != nil || in.PID <= 0 {
+	if (trans.JSONBody{MaxBytes: 2 << 20}).Decode(r.Body, &in) != nil || in.PID <= 0 {
 		w.WriteHeader(400)
 		return
 	}

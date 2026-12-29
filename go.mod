@@ -19,7 +19,7 @@ require (
 	github.com/luminyra/sl v0.7.1
 	github.com/luminyra/srv v0.10.0
 	github.com/luminyra/tide v0.6.0
-	github.com/luminyra/trans v0.8.1
+	github.com/luminyra/trans v0.9.0
 	github.com/luminyra/veil v0.1.0
 	github.com/luminyra/veto v0.4.1
 	github.com/luminyra/wake v0.4.0

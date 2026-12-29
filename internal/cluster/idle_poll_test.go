@@ -78,3 +78,26 @@ func TestIdlePoll(t *testing.T) {
 		})
 	}
 }
+
+func TestExchangeSingleReport(t *testing.T) {
+	const report = `{"PID":1,"future":true}`
+	limit := report + strings.Repeat(" ", (2<<20)-len(report))
+	h := &Hub{}
+	for name, tt := range map[string]struct {
+		body string
+		want int
+	}{
+		"unknown worker": {report, 404},
+		"at limit":       {limit, 404},
+		"too large":      {limit + " ", 400},
+		"second value":   {report + " {}", 400},
+		"trailing junk":  {report + "!", 400},
+	} {
+		r := httptest.NewRequestWithContext(t.Context(), "POST", "/", strings.NewReader(tt.body))
+		w := httptest.NewRecorder()
+		h.exchange(w, r, "east")
+		if w.Code != tt.want {
+			t.Errorf("%s: got %d, want %d", name, w.Code, tt.want)
+		}
+	}
+}

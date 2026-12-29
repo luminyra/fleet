@@ -18,6 +18,7 @@ import (
 
 	"github.com/luminyra/fleet/internal/core"
 	"github.com/luminyra/seal"
+	"github.com/luminyra/trans"
 	ward "github.com/luminyra/ward/sdk"
 )
 
@@ -168,7 +169,8 @@ func wardPost(ctx context.Context, client *http.Client, url, secret string, body
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("Ward returned HTTP %d", resp.StatusCode)
 	}
-	if json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(out) != nil {
+	response := trans.JSONBody{MaxBytes: 64 << 10}
+	if response.Decode(resp.Body, out) != nil {
 		return errors.New("invalid Ward response")
 	}
 	return nil
