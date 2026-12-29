@@ -6,6 +6,25 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-29
+
+Released as `v0.3.0`.
+
+### Added
+
+- Opt into a shared Keel runtime for trusted, read-only agents with `-runtime shared`. Process mode remains the default. Atoll and Berth agents still run in subprocesses.
+- Host up to 1,024 agents on a shared worker without templates or Berth bindings. Limit concurrent runs separately with `-max-runs` (default 32) and cancel queued prompts.
+- Exercise single and multiple workers on Linux with a simulated streaming model, session history checks and worker resource measurements.
+
+### Changed
+
+- Reduce polling for idle shared agents and wake remote watchers when jobs end.
+- Limit retained event text to 64 KiB per agent in addition to the existing 120-event limit.
+
+### Capacity notes
+
+- Tests with a simulated model passed at 1,000 agents on one worker and 100 agents each on ten workers. Starting 10,000 agents on a single hub showed startup failures in a four-core Linux test. Size deployments against the actual workload.
+
 ## [0.2.1] - 2026-12-29
 
 Released as `v0.2.1`.

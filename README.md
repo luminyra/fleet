@@ -2,7 +2,7 @@
 
 # Fleet · Agent 中台
 
-Fleet 管理本机和远程节点上的 Keel Agent。Crew 负责远程任务的投递、租约与中断。未接入 Berth 的普通 Agent 运行独立的 `keel rpc` 子进程，接入后使用只读 Keel SDK 子进程。沙箱 Agent 在执行节点启动专用的 Keel SDK 子进程，命令和文件操作通过 Atoll 工具在独立容器内完成。Agent 管理页面由 [Deck](https://github.com/luminyra/deck) 提供。Fleet 只运行 API 和执行节点。
+Fleet 管理本机和远程节点上的 Keel Agent。Crew 负责远程任务的投递、租约与中断。未接入 Berth 的普通 Agent 默认运行独立的 `keel rpc` 子进程，接入后使用只读 Keel SDK 子进程。沙箱 Agent 在执行节点启动专用的 Keel SDK 子进程，命令和文件操作通过 Atoll 工具在独立容器内完成。Agent 管理页面由 [Deck](https://github.com/luminyra/deck) 提供。Fleet 只运行 API 和执行节点。
 
 组件选型、复用边界和验证入口见[基础库复用审计](docs/reuse.md)。
 
@@ -68,8 +68,8 @@ mkdir -p "$HOME/FleetWork"
 服务启动后可访问 `http://127.0.0.1:8742/readyz` 检查就绪状态。使用管理界面时，按下文配置 Ward 和 Deck，然后在 Deck 的 `#/fleet` 页面新建 Agent，选择已有工作目录，启动并等到“运行中”再发送任务。停止服务使用 Ctrl+C 或 SIGTERM。
 
 - 默认只监听回环地址。ROOT 必须是可信的工作目录，数据目录需独立且仅当前用户可访问，权限为 0700。启动时独占数据目录。服务和子进程以同一系统用户运行，适合单个受信任的运维团队。
-- 默认把配置原子写入数据目录的 agents.json，启用 PostgreSQL 时见下文的首次导入说明。每个 Agent 单独使用数据目录下以 ID 命名的 HOME。普通 Agent 回到同一节点、同一 ID、模型和工作目录时沿用 Keel 会话。服务重启后只恢复配置，不自动启动，也不重放未完成任务。
-- 删除只移除管理配置，磁盘上的 Keel 会话仍然保留，可能包含对话和工具结果。请按敏感数据管理整个数据目录。管理器内存中每个 Agent 保留最近 120 条事件，每条正文约 16 KiB 上限。该事件列表不从历史文件重新加载。
+- 默认把配置原子写入数据目录的 agents.json，启用 PostgreSQL 时见下文的首次导入说明。进程模式下每个 Agent 单独使用数据目录下以 ID 命名的 HOME。普通 Agent 回到同一节点、同一 ID、模型和工作目录时沿用 Keel 会话。服务重启后只恢复配置，不自动启动，也不重放未完成任务。
+- 删除只移除管理配置，磁盘上的 Keel 会话仍然保留，可能包含对话和工具结果。请按敏感数据管理整个数据目录。管理器内存中每个 Agent 保留最近 120 条事件，每条正文约 16 KiB 上限，正文合计最多 64 KiB。该事件列表不从历史文件重新加载。
 - 普通 Agent 工作区默认只读，禁用 Bash、WebFetch、写入类工具和任意工作区 MCP 配置，限制每次执行 32 轮。工作区内可能包含模型可读的内容，请勿放入机密。工具策略不能替代独立操作系统用户或容器隔离。
 - 本版不接管已有 Codex 或 Claude 进程。操作同一 Agent 时发生冲突会返回 HTTP 409。更新和删除要求进程已退出。
 
@@ -82,7 +82,7 @@ mkdir -p "$HOME/FleetWork"
 同一个 Fleet 二进制可作为中台或 Worker。中台默认只启用本机模式。启用远程模式时，向中台注入环境变量 FLEET_WORKERS，内容为节点 ID 映射到专用令牌或 Ward 机器 ID 的 JSON 对象。`machine_` 开头的值保留给机器身份。每个静态令牌至少 32 字节，互不相同，不能复用管理令牌。节点 ID 由字母或数字开头，允许字母、数字、点、下划线和连字符，最长 64 个字符，保留 local 和 auto。
 
 1. 在中台上按上面的方式启动 Fleet。通过受信任的 HTTPS 反代仅向 Worker 转发 `/crew/`，保留路径和 Authorization 请求头。同机测试可直接使用 http://127.0.0.1:8742/crew。
-2. 在各执行节点部署相应系统的 fleet 和 keel 二进制。给每个进程配置独立数据目录、可读取的根目录、其专用的 FLEET_WORKER_TOKEN 或下文的机器身份，以及模型凭据。节点主动连接中台，不要求对外开放管理端口。下例中 FLEET_HUB 为包含 /crew 的完整地址。
+2. 在各执行节点部署相应系统的 fleet 二进制，进程模式还需部署 keel。给每个进程配置独立数据目录、可读取的根目录、其专用的 FLEET_WORKER_TOKEN 或下文的机器身份，以及模型凭据。节点主动连接中台，不要求对外开放管理端口。下例中 FLEET_HUB 为包含 /crew 的完整地址。
 3. 登录后在“远程节点”检查在线状态、可用名额、模型与模板。创建 Agent 时可选本机、指定节点或自动调度。普通远程目录为节点根目录下的相对路径，例如 `.` 或 `projects/demo`。节点会再次解析路径并校验符号链接边界。
 
 ```sh
@@ -91,8 +91,22 @@ mkdir -p "$HOME/FleetWork"
   -models "${FLEET_MODEL:?choose a model}" -capacity 4
 ```
 
-- `-capacity` 默认为 4，范围 1 至 256。每个存活的 Agent 占一个名额，空闲也计入。自动调度只在满足模型和模板条件的在线远程节点之间选择，优先使用占用比例最低的节点，相同负载按节点 ID 排序。没有可用名额时启动返回 503，不排队、不回落本机。释放容量后可手动再次启动。
-- 每次启动是一条不可重放的 Crew 长任务。启动后对话、事件和采样通过带节点认证的交互接口传递。断开连接时 Worker 会尝试停止本地子进程。自动分配的 Agent 重启时可能换机器，会话和文件不会随之迁移。
+**共享 Keel Runtime**
+
+可信只读工作负载可在执行节点启用共享模式。先升级中台和 Worker，再用以下命令替换上面的 Worker 启动命令。
+
+```sh
+./bin/fleet -worker "${FLEET_HUB:?set the Crew endpoint}" \
+  -runtime shared -capacity 1000 -max-runs 32 \
+  -root "$HOME/FleetWork" -data "$HOME/.fleet-worker" \
+  -models "${FLEET_MODEL:?choose a model}"
+```
+
+普通 Agent 共用进程和同一模型的客户端，只开放 Read、Glob、Grep。每次获得执行名额后才从 `<data>/<id>/shared` 恢复会话，执行结束释放内存引用。会话按 ID、工作目录和模型区分。切回 `-runtime process` 可使用原有 CLI 历史，两种模式的历史不会互相迁移。共享进程没有用户间的操作系统隔离，进程退出会中断全部共享 Agent。请为各用户分配独立的可信工作目录。Berth 和 Atoll 仍使用子进程。
+
+- `-max-runs` 控制同时执行的共享任务数，默认 32，范围 1 至 256。其余已提交的任务等待名额，等待期间可以中断。共享 Agent 的 PID 指向 Worker，内存与 CPU 按 Worker 统计，不提供单个 Agent 的进程采样。
+- `-capacity` 默认为 4，范围 1 至 256。未声明模板和 Berth 绑定的共享 Worker 上限为 1024。每个存活的 Agent 占一个名额，空闲也计入。自动调度只在满足模型和模板条件的在线远程节点之间选择，优先使用占用比例最低的节点，相同负载按节点 ID 排序。没有可用名额时启动返回 503，不排队、不回落本机。释放容量后可手动再次启动。
+- 每次启动是一条不可重放的 Crew 长任务。启动后对话、事件和采样通过带节点认证的交互接口传递。断开连接时 Worker 会尝试停止本地 Agent。自动分配的 Agent 重启时可能换机器，会话和文件不会随之迁移。
 - 默认采用单实例中台与 Crew、Tide 内存存储，可按下节启用 PostgreSQL。管理员和 Worker 必须互信，请按工作目录与凭据的实际授权范围分配节点。
 
 ### Ward 机器身份
@@ -218,3 +232,22 @@ Deck 的 Atoll 和 Isle 页面直接访问 Atoll。它们使用当前登录者�
 `node "test/cluster.mjs"` 启动同机中台和两个独立 Worker，默认使用本地模拟 Atoll 接口及模型。若显式提供 FLEET_TEST_ATOLL_URL、FLEET_TEST_ATOLL_TOKEN 和可选的 FLEET_TEST_ATOLL_TEMPLATE（默认 shell），测试会创建真实租约，在沙箱中调用 Bash 检查 /work，并请求释放。请仅使用测试环境。
 
 运行 `make postgres` 将创建一次性 PostgreSQL 18 容器，验证失锁、重启恢复、旧会话拒绝及双 Worker 调度，并用模拟 Atoll 测试采样中断。需要 Docker 和 openssl。手动联调可给 `test/cluster.mjs` 设置 `FLEET_TEST_DATABASE_URL`，仅允许指向可丢弃的测试库，启动恢复会关闭旧会话并取消未完成任务。
+
+### 共享 Worker 压测
+
+在 Linux 上从 Fleet 目录运行，需要可用的 CPU 0 至 3、taskset、getconf 及足够的文件描述符。联调本地 Crew 和 Tide 时，先确认当前 Go 工作区包含三个模块，构建和测试使用同一个工作区。使用 systemd 时可给整个测试组设置资源上限。
+
+```sh
+GOWORK=off go build -o "bin/shared-fleet" ./cmd/fleet
+GOWORK=off FLEET_LOAD_BINARY="$PWD/bin/shared-fleet" FLEET_LOAD_WORKERS=1 systemd-run --scope -q \
+  -p CPUQuota=400% -p MemoryMax=16G \
+  taskset -c 0-3 go test ./internal/cluster -run '^TestSharedLoad$' -count=1 -v -timeout=7m
+```
+
+上述命令使用发布版依赖。联调工作区时请同时去掉两处 `GOWORK=off`。v0.3.0 在 Linux 上通过了单 Worker × 1000 和 10 Worker × 100 两组模拟测试。后者需设置 `FLEET_LOAD_WORKERS=10 FLEET_LOAD_AGENTS=100`。保持每个 Worker 1000 个 Agent 扩至 10 个 Worker 时，单 Hub 在 4 核测试环境中出现过启动失败，请按实际负载验证容量。
+
+每轮使用单个 Hub 和内存版 Crew。Worker 通过 HTTPS 和 HTTP/2 复用连接，仅在测试子进程中信任临时证书。实际部署时需确认 Worker 到入口的 HTTP/2 协商成功。使用 HTTP/1.1 时，每个空闲 Agent 都可能占用一条长轮询连接，还需为心跳和其他请求预留临时端口。
+
+`FLEET_LOAD_WORKERS` 默认 1，可设为 5 或 10。`FLEET_LOAD_AGENTS` 是每个 Worker 的 Agent 数，默认 1000。共 32 个执行名额，按 Worker 尽量均分。压测先以 32 并发启动独立工作目录的 Agent，再以 64 并发和全量并发各发送每人一条消息，检查第二次请求的历史长度、回复、实际并发和停止结果。
+
+模型服务在本机模拟 100 ms 延迟，输入和输出正文各 1 KiB。延迟从中台提交到收到完成事件。Worker 的 PSS、各进程峰值 RSS 之和与 CPU 单独统计，Hub、模拟服务及压测程序共用一个进程，另列 PSS。未覆盖真实模型、长历史、数据库、外部网络和沙箱负载。
