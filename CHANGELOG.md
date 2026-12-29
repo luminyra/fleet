@@ -6,6 +6,14 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-29
+
+Released as `v0.2.1`.
+
+### Dependencies
+
+- [`fleet`](https://github.com/luminyra/fleet/compare/v0.2.0...v0.2.1) updates its Go module dependencies, including `atoll/sdk v0.3.0`, `cask v0.8.1`, `codec v0.7.1`, `crew v0.6.0`.
+
 ## [0.2.0] - 2026-12-29
 
 Released as `v0.2.0`.
