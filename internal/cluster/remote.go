@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math/rand/v2"
 	"net/http"
 	"sync"
 	"time"
@@ -18,15 +19,20 @@ type instruction struct {
 	Text string
 }
 
+// Only workers with an extended exchange timeout opt in. Heartbeats and
+// lease renewals use Crew's separate client and continue during a poll.
+const maxIdlePoll = 8 * time.Second
+
 type report struct {
 	ID       string
 	Delivery int64
 	PID      int
-	Flush    bool
-	Idle     bool `json:",omitempty"`
-	NoWait   bool `json:",omitempty"`
-	Events   []core.Event
-	Sample   *core.Sample
+	Flush    bool         `json:",omitempty"`
+	Idle     bool         `json:",omitempty"`
+	LongPoll bool         `json:",omitempty"`
+	NoWait   bool         `json:",omitempty"`
+	Events   []core.Event `json:",omitempty"`
+	Sample   *core.Sample `json:",omitempty"`
 }
 
 type remote struct {
@@ -37,10 +43,11 @@ type remote struct {
 	input       chan instruction
 	err         error // published by closing done
 
-	mu     sync.Mutex
-	pid    int
-	seen   time.Time
-	sample core.Sample
+	mu       sync.Mutex
+	pid      int
+	seen     time.Time
+	longPoll bool
+	sample   core.Sample
 }
 
 func (p *remote) PID() int                 { p.mu.Lock(); defer p.mu.Unlock(); return p.pid }
@@ -116,8 +123,8 @@ func (p *remote) watch() {
 		close(p.done)
 	}()
 	// Check once after registration in case a fast failure preceded Store.
-	// Each exchange already verifies the command, including idle polls every
-	// three seconds. Only recheck on a transition or a gap in those reports.
+	// Each exchange already verifies the command. Only recheck on a
+	// transition or a gap in those reports.
 	const fallback = 4 * time.Second
 	timer := time.NewTimer(fallback)
 	defer timer.Stop()
@@ -148,7 +155,8 @@ func (p *remote) watch() {
 			check = true
 		case <-timer.C:
 			p.mu.Lock()
-			check = time.Since(p.seen) >= fallback
+			gap := time.Since(p.seen)
+			check = gap >= fallback && (!p.longPoll || gap >= maxIdlePoll)
 			p.mu.Unlock()
 		}
 	}
@@ -179,6 +187,7 @@ func (h *Hub) exchange(w http.ResponseWriter, r *http.Request, node string) {
 		return
 	}
 	p.seen = time.Now()
+	p.longPoll = in.Idle && in.LongPoll && !in.Flush
 	if in.Sample != nil {
 		p.sample = *in.Sample
 		p.sample.At = p.seen
@@ -205,10 +214,14 @@ func (h *Hub) exchange(w http.ResponseWriter, r *http.Request, node string) {
 		}
 	} else if !in.Flush {
 		// Idle shared agents have no asynchronous output. Commands still wake
-		// the poll immediately. Stay below the worker's six-second HTTP timeout.
+		// the poll immediately. Older workers have a six-second HTTP timeout.
 		wait := 400 * time.Millisecond
 		if in.Idle {
 			wait = 3 * time.Second
+			if in.LongPoll {
+				// Spread reconnects after a burst of simultaneous completions.
+				wait = maxIdlePoll - rand.N(time.Second)
+			}
 		}
 		select {
 		case <-p.done:
@@ -218,6 +231,11 @@ func (h *Hub) exchange(w http.ResponseWriter, r *http.Request, node string) {
 			return
 		case out = <-p.input:
 		case <-time.After(wait):
+			if in.Idle && in.LongPoll {
+				w.Header().Set("Cache-Control", "no-store")
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
 		}
 	}
 	w.Header().Set("Cache-Control", "no-store")

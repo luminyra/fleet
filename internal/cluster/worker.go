@@ -39,6 +39,7 @@ func Run(ctx context.Context, baseURL, token string, node core.Node, start core.
 	}
 	client := &http.Client{Transport: transport, Timeout: 6 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	defer client.CloseIdleConnections()
+	idleClient := &http.Client{Transport: transport, Timeout: maxIdlePoll + 3*time.Second, CheckRedirect: client.CheckRedirect}
 	w := crew.Worker{URL: strings.TrimSuffix(baseURL, "/"), Info: node, Client: client, Concurrency: node.Capacity,
 		Header: make(http.Header), DrainTimeout: 14 * time.Second}
 	w.Handler = func(jobCtx context.Context, job *crew.Job) (any, error) {
@@ -50,12 +51,12 @@ func Run(ctx context.Context, baseURL, token string, node core.Node, start core.
 		defer cancel()
 		stop := context.AfterFunc(ctx, cancel)
 		defer stop()
-		return nil, serve(lifetime, &w, job, l, start, node.Shared && l.Config.Template == "" && l.Config.BerthMachineID == "")
+		return nil, serve(lifetime, &w, idleClient, job, l, start, node.Shared && l.Config.Template == "" && l.Config.BerthMachineID == "")
 	}
 	return w.Run(ctx)
 }
 
-func serve(ctx context.Context, w *crew.Worker, job *crew.Job, l launch, start core.Start, shared bool) error {
+func serve(ctx context.Context, w *crew.Worker, idleClient *http.Client, job *crew.Job, l launch, start core.Start, shared bool) error {
 	// Keep draining output until Wait returns, including sandbox cleanup on
 	// both stop and unexpected exit. A broken transport cancels and stops the
 	// child instead of allowing a disconnected agent to keep running.
@@ -131,7 +132,12 @@ func serve(ctx context.Context, w *crew.Worker, job *crew.Job, l launch, start c
 		}
 		in.Idle = shared && !busy && !stopping
 		in.NoWait = shared && !in.Idle && len(in.Events) > 0
-		cmd, err := exchange(ctx, w, in)
+		client := w.Client
+		if in.Idle && !in.Flush {
+			in.LongPoll = true
+			client = idleClient
+		}
+		cmd, err := exchange(ctx, w, client, in)
 		if err != nil {
 			return errLost
 		}
@@ -163,7 +169,7 @@ func serve(ctx context.Context, w *crew.Worker, job *crew.Job, l launch, start c
 	return errLost
 }
 
-func exchange(ctx context.Context, w *crew.Worker, in report) (instruction, error) {
+func exchange(ctx context.Context, w *crew.Worker, client *http.Client, in report) (instruction, error) {
 	var cmd instruction
 	b, err := json.Marshal(in)
 	if err != nil {
@@ -175,11 +181,14 @@ func exchange(ctx context.Context, w *crew.Worker, in report) (instruction, erro
 	}
 	req.Header = w.Header.Clone()
 	req.Header.Set("Content-Type", "application/json")
-	res, err := w.Client.Do(req)
+	res, err := client.Do(req)
 	if err != nil {
 		return cmd, err
 	}
 	defer res.Body.Close()
+	if in.LongPoll && res.StatusCode == http.StatusNoContent {
+		return cmd, nil
+	}
 	if res.StatusCode != 200 {
 		return cmd, errLost
 	}
