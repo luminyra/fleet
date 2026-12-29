@@ -11,11 +11,12 @@ import (
 // supervisor, coordinator placement info, scheduler views, and tug snapshot.
 // Reads are intentionally not wrapped in writ.Query.
 type Queries struct {
-	Supervisor Supervisor
-	Policy     Policy
-	Scheduler  SchedulerReader
-	TugSource  TugReader
-	History    HistoryReader
+	Supervisor   Supervisor
+	Policy       Policy
+	Scheduler    SchedulerReader
+	TugSource    TugReader
+	History      HistoryReader
+	ControlPlane func() agent.ControlPlane
 }
 
 // HistoryReader returns retained metadata for this Fleet instance, including deleted agents.
@@ -77,13 +78,18 @@ func (q Queries) Info() agent.Info {
 		models = q.Policy.Models()
 		templates = append([]string{}, q.Policy.Templates()...)
 	}
-	return agent.Info{
+	info := agent.Info{
 		Storage:   storage,
 		Root:      root,
 		Models:    models,
 		Nodes:     nodes,
 		Templates: templates,
 	}
+	if q.ControlPlane != nil {
+		state := q.ControlPlane()
+		info.ControlPlane = &state
+	}
+	return info
 }
 
 // MetricsSnapshot returns the current worker nodes and agents for metrics rendering.

@@ -312,6 +312,8 @@ func openHub(ctx context.Context, cfg config, s *api.Server, mux *http.ServeMux)
 		s.Scheduler = hub
 		s.Nodes = hub.Nodes
 		s.SetAdmission = hub.SetAdmission
+		s.ControlPlane = hub.ControlPlane
+		s.WriteAvailable = hub.WriteAvailable
 		mux.Handle("/crew/", http.StripPrefix("/crew", hub))
 	}
 	return hub, nil

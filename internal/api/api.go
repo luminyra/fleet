@@ -28,19 +28,21 @@ type Scheduler = runtime.SchedulerSource
 
 // Server configures and composes Fleet's operator HTTP control plane.
 type Server struct {
-	TugSnapshot  string
-	Scheduler    Scheduler
-	Manager      *manager.Manager
-	Telemetry    http.Handler
-	Storage      string
-	Templates    []string
-	Nodes        func() []core.Node
-	SetAdmission func(string, string, int) error
-	Root         string
-	Models       []string
-	Token        string
-	Ward         *ward.Verifier
-	Authz        *authz.Client
+	TugSnapshot    string
+	Scheduler      Scheduler
+	Manager        *manager.Manager
+	Telemetry      http.Handler
+	Storage        string
+	Templates      []string
+	Nodes          func() []core.Node
+	SetAdmission   func(string, string, int) error
+	ControlPlane   func() agent.ControlPlane
+	WriteAvailable func() bool
+	Root           string
+	Models         []string
+	Token          string
+	Ward           *ward.Verifier
+	Authz          *authz.Client
 }
 
 // Directory resolves existing directories before checking the operator's scope.
@@ -82,11 +84,12 @@ func (s *Server) Queries() agents.Queries {
 		history = s.Manager
 	}
 	return agents.Queries{
-		History:    history,
-		Supervisor: s.supervisor(),
-		Policy:     s.policy(),
-		Scheduler:  runtime.Scheduler{Source: func() runtime.SchedulerSource { return s.Scheduler }},
-		TugSource:  runtime.TugReader{Path: func() string { return s.TugSnapshot }},
+		History:      history,
+		Supervisor:   s.supervisor(),
+		Policy:       s.policy(),
+		Scheduler:    runtime.Scheduler{Source: func() runtime.SchedulerSource { return s.Scheduler }},
+		TugSource:    runtime.TugReader{Path: func() string { return s.TugSnapshot }},
+		ControlPlane: s.ControlPlane,
 	}
 }
 
@@ -104,8 +107,9 @@ func (s *Server) Handler() http.Handler {
 				Authz: s.Authz,
 			}
 		},
-		Telemetry: s.Telemetry,
-		Batches:   batches,
+		Telemetry:      s.Telemetry,
+		Batches:        batches,
+		WriteAvailable: s.WriteAvailable,
 	})
 }
 

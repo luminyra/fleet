@@ -39,6 +39,9 @@ type AdminOptions struct {
 	Batches   agents.BatchQueue
 	Auth      func() AdminAuth
 	Telemetry http.Handler
+	// WriteAvailable is checked after authentication and before every mutating
+	// API call. A lost coordinator fence keeps HTTP alive while failing closed.
+	WriteAvailable func() bool
 }
 
 // AgentsHandler builds the inbound HTTP handler for Fleet's /api/* control plane.
@@ -140,6 +143,10 @@ func (h *agentsHTTP) handler() http.Handler {
 			actor = wake.UserActor(id.UserID)
 		}
 		if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodDelete {
+			if h.opts.WriteAvailable != nil && !h.opts.WriteAvailable() {
+				fail(w, http.StatusServiceUnavailable, "control plane unavailable")
+				return
+			}
 			origin := wake.Origin{Actor: actor}
 			if span := trace.SpanContextFromContext(r.Context()); span.IsValid() {
 				origin.TraceID = span.TraceID().String()

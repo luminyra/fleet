@@ -113,6 +113,17 @@ type Admission struct {
 	Timeouts   uint64 `json:"timeouts"`
 }
 
+// ControlPlane describes the coordinator's leadership and write availability.
+// Values are deliberately coarse so the response never exposes database or
+// credential details when a coordinator loses its fence.
+type ControlPlane struct {
+	Mode   string    `json:"mode"`
+	Ready  bool      `json:"ready"`
+	Epoch  uint64    `json:"epoch"`
+	Since  time.Time `json:"since"`
+	Reason string    `json:"reason,omitempty"`
+}
+
 // EffectiveCapacity applies operator controls without revoking existing slots.
 func (a *Admission) EffectiveCapacity(capacity int) int {
 	if a == nil {
@@ -129,12 +140,13 @@ func (a *Admission) EffectiveCapacity(capacity int) int {
 
 // Info describes the coordinator's static and dynamic placement capabilities.
 type Info struct {
-	Batches   bool     `json:"batches,omitempty"`
-	Storage   string   `json:"storage"`
-	Root      string   `json:"root"`
-	Models    []string `json:"models"`
-	Nodes     []Node   `json:"nodes"`
-	Templates []string `json:"templates"`
+	Batches      bool          `json:"batches,omitempty"`
+	Storage      string        `json:"storage"`
+	Root         string        `json:"root"`
+	Models       []string      `json:"models"`
+	Nodes        []Node        `json:"nodes"`
+	Templates    []string      `json:"templates"`
+	ControlPlane *ControlPlane `json:"controlPlane,omitempty"`
 }
 
 // MetricsSnapshot holds the read-only state needed to render Prometheus metrics.

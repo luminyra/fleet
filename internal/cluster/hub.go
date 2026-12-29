@@ -43,6 +43,8 @@ type Hub struct {
 	watchers  sync.Map       // command ID -> chan struct{}, independent of mu during commits
 	ids       []string
 	closed    atomic.Bool
+	stateMu   sync.RWMutex
+	control   agent.ControlPlane
 	cancel    context.CancelFunc
 	wg        sync.WaitGroup
 }
@@ -52,7 +54,8 @@ func New(tokens map[string]string) (*Hub, error) {
 }
 
 func newHub(startup context.Context, tokens map[string]string, storage *postgres) (*Hub, error) {
-	h := &Hub{active: make(map[string]*remote), counts: make(map[string]int), storage: storage}
+	h := &Hub{active: make(map[string]*remote), counts: make(map[string]int), storage: storage,
+		control: agent.ControlPlane{Mode: "leader", Ready: true, Epoch: 1, Since: time.Now().UTC()}}
 	identify, err := workerAuth(tokens)
 	if err != nil {
 		return nil, err
@@ -101,7 +104,16 @@ func newHub(startup context.Context, tokens map[string]string, storage *postgres
 		}
 		h.exchange(w, r, id)
 	})
-	h.Handler = mux
+	// Keep the HTTP process reachable after a fencing failure, but stop Crew
+	// transport traffic immediately. This prevents an old coordinator from
+	// receiving or acknowledging work after another instance takes ownership.
+	h.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !h.WriteAvailable() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
 	ctx, cancel := context.WithCancel(context.Background())
 	h.cancel = cancel
 	h.wg.Go(func() {
@@ -116,6 +128,11 @@ func newHub(startup context.Context, tokens map[string]string, storage *postgres
 					if ctx.Err() != nil {
 						return
 					}
+					h.stateMu.Lock()
+					h.control.Mode = "unavailable"
+					h.control.Ready = false
+					h.control.Reason = "lost coordinator lock"
+					h.stateMu.Unlock()
 					h.closed.Store(true)
 					slog.Error("Fleet lost the PostgreSQL ownership lock; restart the control plane")
 					_ = storage.pool.Close()
@@ -147,6 +164,20 @@ func (h *Hub) Close() error {
 		return h.storage.close()
 	}
 	return nil
+}
+
+// ControlPlane returns a copy of the coordinator state for read-only APIs.
+func (h *Hub) ControlPlane() agent.ControlPlane {
+	h.stateMu.RLock()
+	defer h.stateMu.RUnlock()
+	return h.control
+}
+
+// WriteAvailable reports whether this process currently owns the coordinator
+// fence and is allowed to mutate Fleet state.
+func (h *Hub) WriteAvailable() bool {
+	state := h.ControlPlane()
+	return state.Mode == "leader" && state.Ready && !h.closed.Load()
 }
 
 func (h *Hub) Nodes() []core.Node {
