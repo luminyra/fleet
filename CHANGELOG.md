@@ -6,6 +6,14 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-30
+
+Released as `v0.7.0`.
+
+### Added
+
+- Report coordinator availability and reject writes and Crew traffic when the coordinator loses its lock. Keep read-only status available.
+
 ## [0.6.0] - 2026-12-30
 
 Released as `v0.6.0`.
