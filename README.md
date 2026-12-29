@@ -15,7 +15,7 @@ Fleet 管理本机和远程节点上的 Keel Agent。Crew 负责远程任务的�
 使用 Go 1.27 或更新版本、Git 和 Make。运行时需要系统 `ps`。macOS 使用系统沙箱，Linux 需要可运行的 `bubblewrap`。运行端到端测试还需 Node.js 24。
 
 ```sh
-git clone --branch v0.1.0 --depth 1 https://github.com/luminyra/fleet.git
+git clone --branch v0.4.0 --depth 1 https://github.com/luminyra/fleet.git
 cd "fleet"
 make build
 export PATH="$PWD/bin:$PATH"
@@ -74,6 +74,8 @@ mkdir -p "$HOME/FleetWork"
 - 本版不接管已有 Codex 或 Claude 进程。操作同一 Agent 时发生冲突会返回 HTTP 409。更新和删除要求进程已退出。
 
 ## Crew 多机调度
+
+在 Deck 中暂停调度、调整节点容量或排查启动超时，参见[共享 Worker 调度指南](docs/worker-control.md)。
 
 <p align="center"><a href="https://images.luminyra.dev/luminyra/github/fleet/demo.webp"><img src="https://images.luminyra.dev/luminyra/github/fleet/demo.webp" alt="普通智能体使用 Keel RPC，接入 Berth 后使用只读 SDK，沙箱任务在容器中执行命令。" width="840"></a></p>
 
