@@ -442,6 +442,15 @@ func (a *entry) record(e core.Event) {
 		e.Text = e.Text[:n] + "…"
 	}
 	a.Events = appendRecent(a.Events, e)
+	// Bound retained text as well as event count. Clear evicted references.
+	remaining := 64 << 10
+	for i, v := range slices.Backward(a.Events) {
+		remaining -= len(v.Text)
+		if remaining < 0 {
+			a.Events = slices.Delete(a.Events, 0, i+1)
+			break
+		}
+	}
 }
 
 func appendRecent[T any](items []T, v T) []T {
