@@ -64,6 +64,7 @@ func (h *agentsHTTP) handler() http.Handler {
 		mux.HandleFunc("GET /api/tug", h.tug)
 	}
 	mux.HandleFunc("GET /api/info", h.info)
+	mux.HandleFunc("POST /api/nodes/{node}/{action}", h.admission)
 	mux.HandleFunc("GET /api/agents", h.listAgents)
 	mux.HandleFunc("GET /api/tasks", h.tasks)
 	mux.HandleFunc("GET /api/audit", h.auditHistory)
@@ -86,7 +87,7 @@ func (h *agentsHTTP) handler() http.Handler {
 		actor := wake.OriginFrom(r.Context()).Actor
 		sl.AddRequestAttrs(r.Context(), slog.String("actor", actor.ID), slog.String("actor_kind", string(actor.Kind)))
 		mux.ServeHTTP(w, r)
-		sl.AddRequestAttrs(r.Context(), slog.String("agent", r.PathValue("id")), slog.String("action", r.PathValue("action")))
+		sl.AddRequestAttrs(r.Context(), slog.String("agent", r.PathValue("id")), slog.String("node", r.PathValue("node")), slog.String("action", r.PathValue("action")))
 	}))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -151,6 +152,26 @@ func (h *agentsHTTP) handler() http.Handler {
 	})
 }
 
+func (h *agentsHTTP) admission(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Limit int `json:"limit,omitempty"`
+	}
+	if !decodeStrict(w, r, &in) {
+		return
+	}
+	err := h.cmds.Admission(r.Context(), agents.AdmissionCmd{Node: r.PathValue("node"), Action: r.PathValue("action"), Limit: in.Limit})
+	switch {
+	case err == nil:
+		w.WriteHeader(http.StatusNoContent)
+	case errors.Is(err, agent.ErrUnknownAction):
+		fail(w, 404, "unknown action")
+	case errors.Is(err, agent.ErrInvalidInput):
+		fail(w, 400, err.Error())
+	default:
+		fail(w, 503, "worker control unavailable")
+	}
+}
+
 func (h *agentsHTTP) info(w http.ResponseWriter, _ *http.Request) {
 	reply(w, http.StatusOK, h.queries.Info())
 }
@@ -179,7 +200,7 @@ func (h *agentsHTTP) tug(w http.ResponseWriter, _ *http.Request) {
 
 func (h *agentsHTTP) listAgents(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	if !q.Has("limit") && !q.Has("offset") && !q.Has("q") && !q.Has("status") {
+	if !q.Has("limit") && !q.Has("offset") && !q.Has("q") && !q.Has("status") && !q.Has("assignedNode") {
 		reply(w, http.StatusOK, h.queries.ListAgents())
 		return
 	}
@@ -200,10 +221,11 @@ func (h *agentsHTTP) listAgents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page, err := h.queries.PageAgents(agent.PageRequest{
-		Query:  q.Get("q"),
-		Status: q.Get("status"),
-		Offset: offset,
-		Limit:  limit,
+		AssignedNode: q.Get("assignedNode"),
+		Query:        q.Get("q"),
+		Status:       q.Get("status"),
+		Offset:       offset,
+		Limit:        limit,
 	})
 	if err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
@@ -289,6 +311,24 @@ func (h *agentsHTTP) metrics(w http.ResponseWriter, _ *http.Request) {
 			online = 1
 		}
 		fmt.Fprintf(w, "fleet_node_online{node=%q} %d\nfleet_node_active{node=%q} %d\nfleet_node_capacity{node=%q} %d\n", n.ID, online, n.ID, n.Active, n.ID, n.Capacity)
+		available := 0
+		if n.Online {
+			available = max(0, n.Admission.EffectiveCapacity(n.Capacity)-n.Active)
+		}
+		fmt.Fprintf(w, "fleet_node_available{node=%q} %d\n", n.ID, available)
+		if n.Online && n.Shared && n.MaxRuns > 0 {
+			fmt.Fprintf(w, "fleet_node_max_runs{node=%q} %d\n", n.ID, n.MaxRuns)
+		}
+		if a := n.Admission; a != nil {
+			paused := 0
+			if a.Paused {
+				paused = 1
+			}
+			fmt.Fprintf(w, "fleet_node_paused{node=%q} %d\n", n.ID, paused)
+			fmt.Fprintf(w, "fleet_node_starting{node=%q} %d\n", n.ID, a.Starting)
+			fmt.Fprintf(w, "fleet_node_start_failures_total{node=%q} %d\n", n.ID, a.Failures)
+			fmt.Fprintf(w, "fleet_node_start_timeouts_total{node=%q} %d\n", n.ID, a.Timeouts)
+		}
 	}
 	for _, a := range snap.Agents {
 		if a.PID > 0 {

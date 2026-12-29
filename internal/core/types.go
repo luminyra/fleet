@@ -6,11 +6,14 @@ import (
 	"time"
 
 	atoll "github.com/luminyra/atoll/sdk"
+	"github.com/luminyra/fleet/internal/domain/agent"
 	ward "github.com/luminyra/ward/sdk"
 )
 
 // Node advertises a worker's allowed models and sandbox templates.
 type Node struct {
+	MaxRuns       int               `json:"maxRuns,omitempty"`
+	Admission     *agent.Admission  `json:"-"`
 	Shared        bool              `json:"shared,omitempty"`
 	BerthBindings map[string]string `json:"berthBindings,omitempty"`
 	ID            string            `json:"id"`

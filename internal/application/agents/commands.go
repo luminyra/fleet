@@ -14,16 +14,18 @@ import (
 // Commands holds all write use cases of the agent control plane as typed
 // writ.Command handlers wrapped with shared logging and validation layers.
 type Commands struct {
-	Supervisor Supervisor
-	Policy     Policy
-	Logger     *slog.Logger
-	Layers     []writ.Layer
+	SetAdmission func(context.Context, string, string, int) error
+	Supervisor   Supervisor
+	Policy       Policy
+	Logger       *slog.Logger
+	Layers       []writ.Layer
 
 	once sync.Once
 	cmd  commandSet
 }
 
 type commandSet struct {
+	admission    writ.Command[AdmissionCmd, struct{}]
 	createAgent  writ.Command[CreateAgentCmd, agent.Agent]
 	updateAgent  writ.Command[UpdateAgentCmd, agent.Agent]
 	deleteAgent  writ.Command[DeleteAgentCmd, struct{}]
@@ -46,6 +48,7 @@ func (c *Commands) init() *commandSet {
 			return append(slices.Clone(base), extra...)
 		}
 		c.cmd = commandSet{
+			admission:    writ.NewCommand("agents.SetAdmission", admissionHandler{c}, layers()...),
 			createAgent:  writ.NewCommand("agents.CreateAgent", createAgentHandler{c}, layers()...),
 			updateAgent:  writ.NewCommand("agents.UpdateAgent", updateAgentHandler{c}, layers()...),
 			deleteAgent:  writ.NewCommand("agents.DeleteAgent", deleteAgentHandler{c}, layers()...),
@@ -57,6 +60,42 @@ func (c *Commands) init() *commandSet {
 		}
 	})
 	return &c.cmd
+}
+
+// AdmissionCmd changes one setting without overwriting other operators' changes.
+type AdmissionCmd struct {
+	Node, Action string
+	Limit        int
+}
+
+func (cmd AdmissionCmd) Validate() error {
+	switch cmd.Action {
+	case "pause", "resume", "reset":
+		if cmd.Limit == 0 {
+			return nil
+		}
+	case "limit":
+		if cmd.Limit > 0 && cmd.Limit <= 1024 {
+			return nil
+		}
+	default:
+		return agent.ErrUnknownAction
+	}
+	return agent.ValidationError{Msg: "invalid worker capacity limit"}
+}
+
+func (c *Commands) Admission(ctx context.Context, cmd AdmissionCmd) error {
+	_, err := c.init().admission.Handle(ctx, cmd)
+	return err
+}
+
+type admissionHandler struct{ c *Commands }
+
+func (h admissionHandler) Handle(ctx context.Context, cmd AdmissionCmd) (struct{}, error) {
+	if h.c.SetAdmission == nil {
+		return struct{}{}, agent.ErrNoWorker
+	}
+	return struct{}{}, h.c.SetAdmission(ctx, cmd.Node, cmd.Action, cmd.Limit)
 }
 
 // CreateAgentCmd registers a new agent definition in the catalog.

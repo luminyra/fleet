@@ -64,6 +64,10 @@ func testTwoWorkers(t *testing.T, open func(map[string]string) (*Hub, error)) {
 	for i, key := range []string{a, b} {
 		id := []string{"a", "b"}[i]
 		node := core.Node{Capacity: 1, Models: []string{"demo"}, Shared: i == 0}
+		if i == 0 {
+			node.Capacity = 2
+			node.MaxRuns = 2
+		}
 		if i == 1 {
 			node.Templates = []string{"py"}
 			node.BerthBindings = map[string]string{"sandbox": "machine_demo"}
@@ -108,6 +112,24 @@ func testTwoWorkers(t *testing.T, open func(map[string]string) (*Hub, error)) {
 		return core.Event{}
 	}
 	cfg := core.Config{Model: "demo", Node: "auto", Template: "py"}
+	if err := h.SetAdmission("b", "pause", 0); err != nil {
+		t.Fatal(err)
+	}
+	for _, node := range []string{"b", "auto"} {
+		cfg.Node = node
+		if _, err := h.Start("paused", cfg, emit); !errors.Is(err, ErrUnavailable) {
+			t.Fatal(node, err)
+		}
+	}
+	if err := h.SetAdmission("b", "resume", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.SetAdmission("a", "limit", 3); err == nil {
+		t.Fatal("accepted limit above capacity")
+	}
+	if err := h.SetAdmission("a", "limit", 1); err != nil {
+		t.Fatal(err)
+	}
 	cfg.BerthMachineID = "machine_demo"
 	if _, err := h.Start("wrong-agent", cfg, emit); !errors.Is(err, ErrUnavailable) {
 		t.Fatal("mismatched enrollment", err)
@@ -133,6 +155,18 @@ func testTwoWorkers(t *testing.T, open func(map[string]string) (*Hub, error)) {
 	}
 	if nodes := h.Nodes(); nodes[0].Active != 1 || nodes[1].Active != 1 {
 		t.Fatalf("active counts: %+v", nodes)
+	}
+	if _, err := h.Start("limited", cfg, emit); !errors.Is(err, ErrUnavailable) {
+		t.Fatal("limit ignored", err)
+	}
+	if err := h.SetAdmission("a", "pause", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.SetAdmission("a", "reset", 0); err != nil {
+		t.Fatal(err)
+	}
+	if n := h.Nodes()[0]; !n.Admission.Paused || n.Admission.Limit != 0 || n.MaxRuns != 2 || n.Admission.Starting != 0 {
+		t.Fatalf("unexpected state %+v", n)
 	}
 	if s, e := p.Sample(); e != nil || s.RSS != 123456 {
 		t.Fatal(s, e)
@@ -165,6 +199,9 @@ func testTwoWorkers(t *testing.T, open func(map[string]string) (*Hub, error)) {
 	}
 	want("sandbox.released")
 	cfg.Node = "a"
+	if err := h.SetAdmission("a", "resume", 0); err != nil {
+		t.Fatal(err)
+	}
 	p, err = h.Start("pinned", cfg, emit)
 	if err != nil {
 		t.Fatal(err)

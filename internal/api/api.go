@@ -7,6 +7,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/luminyra/fleet/internal/adapter/runtime"
@@ -27,18 +28,19 @@ type Scheduler = runtime.SchedulerSource
 
 // Server configures and composes Fleet's operator HTTP control plane.
 type Server struct {
-	TugSnapshot string
-	Scheduler   Scheduler
-	Manager     *manager.Manager
-	Telemetry   http.Handler
-	Storage     string
-	Templates   []string
-	Nodes       func() []core.Node
-	Root        string
-	Models      []string
-	Token       string
-	Ward        *ward.Verifier
-	Authz       *authz.Client
+	TugSnapshot  string
+	Scheduler    Scheduler
+	Manager      *manager.Manager
+	Telemetry    http.Handler
+	Storage      string
+	Templates    []string
+	Nodes        func() []core.Node
+	SetAdmission func(string, string, int) error
+	Root         string
+	Models       []string
+	Token        string
+	Ward         *ward.Verifier
+	Authz        *authz.Client
 }
 
 // Directory resolves existing directories before checking the operator's scope.
@@ -60,6 +62,14 @@ func (s *Server) Validate(c core.Config) error {
 // Commands constructs the agent control-plane write commands bound to s.
 func (s *Server) Commands() *agents.Commands {
 	return &agents.Commands{
+		SetAdmission: func(ctx context.Context, id, action string, limit int) error {
+			if s.SetAdmission == nil {
+				return agent.ErrNoWorker
+			}
+			err := s.SetAdmission(id, action, limit)
+			s.Manager.RecordNodeAction(ctx, id, action, err)
+			return err
+		},
 		Supervisor: s.supervisor(),
 		Policy:     s.policy(),
 	}

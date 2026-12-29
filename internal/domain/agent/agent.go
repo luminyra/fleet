@@ -89,6 +89,9 @@ type Agent struct {
 
 // Node advertises a remote worker's allowed models and sandbox templates.
 type Node struct {
+	Shared        bool              `json:"shared"`
+	MaxRuns       int               `json:"maxRuns,omitempty"`
+	Admission     *Admission        `json:"admission,omitempty"`
 	BerthBindings map[string]string `json:"berthBindings,omitempty"`
 	ID            string            `json:"id"`
 	Online        bool              `json:"online"`
@@ -97,6 +100,30 @@ type Node struct {
 	Models        []string          `json:"models"`
 	Templates     []string          `json:"templates"`
 	LastSeen      time.Time         `json:"lastSeen"`
+}
+
+// Admission reports coordinator-local placement controls and startup counters.
+// Limit zero follows the registered capacity. Starting is included in Active.
+type Admission struct {
+	Paused   bool   `json:"paused"`
+	Limit    int    `json:"limit"`
+	Starting int    `json:"starting"`
+	Failures uint64 `json:"failures"`
+	Timeouts uint64 `json:"timeouts"`
+}
+
+// EffectiveCapacity applies operator controls without revoking existing slots.
+func (a *Admission) EffectiveCapacity(capacity int) int {
+	if a == nil {
+		return capacity
+	}
+	if a.Paused {
+		return 0
+	}
+	if a.Limit > 0 {
+		return min(capacity, a.Limit)
+	}
+	return capacity
 }
 
 // Info describes the coordinator's static and dynamic placement capabilities.
@@ -116,10 +143,11 @@ type MetricsSnapshot struct {
 
 // Page is a filtered, sorted slice of agents with catalog-wide summary counts.
 type Page struct {
-	Status  string  `json:"status,omitempty"`
-	Items   []Agent `json:"items"`
-	Total   int     `json:"total"`
-	Summary Summary `json:"summary"`
+	AssignedNode string  `json:"assignedNode,omitempty"`
+	Status       string  `json:"status,omitempty"`
+	Items        []Agent `json:"items"`
+	Total        int     `json:"total"`
+	Summary      Summary `json:"summary"`
 }
 
 // Summary aggregates liveness and resource metrics across the entire catalog.
@@ -141,10 +169,11 @@ type Summary struct {
 
 // PageRequest specifies filter and pagination parameters for catalog listing.
 type PageRequest struct {
-	Query  string
-	Status string
-	Offset int
-	Limit  int
+	AssignedNode string
+	Query        string
+	Status       string
+	Offset       int
+	Limit        int
 }
 
 // Validate checks pagination bounds and status filter values.

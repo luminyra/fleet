@@ -15,10 +15,10 @@ type fakeSupervisor struct {
 	actions []string
 }
 
-func (f *fakeSupervisor) List() []agent.Agent                      { return nil }
-func (f *fakeSupervisor) Page(string, string, int, int) agent.Page { return agent.Page{} }
-func (f *fakeSupervisor) Get(string) (agent.Agent, error)          { return agent.Agent{}, agent.ErrNotFound }
-func (f *fakeSupervisor) Delete(context.Context, string) error     { return nil }
+func (f *fakeSupervisor) List() []agent.Agent                  { return nil }
+func (f *fakeSupervisor) Page(agent.PageRequest) agent.Page    { return agent.Page{} }
+func (f *fakeSupervisor) Get(string) (agent.Agent, error)      { return agent.Agent{}, agent.ErrNotFound }
+func (f *fakeSupervisor) Delete(context.Context, string) error { return nil }
 func (f *fakeSupervisor) Update(_ context.Context, id string, c agent.Config) (agent.Agent, error) {
 	return agent.Agent{ID: id, Config: c, Status: agent.StatusStopped}, nil
 }

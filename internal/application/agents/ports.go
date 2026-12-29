@@ -23,7 +23,7 @@ type CatalogStore interface {
 // supervisor to control-plane commands and queries.
 type Supervisor interface {
 	List() []agent.Agent
-	Page(query, status string, offset, limit int) agent.Page
+	Page(req agent.PageRequest) agent.Page
 	Get(id string) (agent.Agent, error)
 	Create(ctx context.Context, cfg agent.Config) (agent.Agent, error)
 	Update(ctx context.Context, id string, cfg agent.Config) (agent.Agent, error)

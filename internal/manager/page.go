@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/luminyra/fleet/internal/core"
+	"github.com/luminyra/fleet/internal/domain/agent"
 )
 
 type AgentPage struct {
@@ -96,8 +97,9 @@ func matches(a *core.Agent, q string) bool {
 
 // Page scans the authoritative in-memory supervisor catalog, then snapshots only
 // the requested rows. The summary always describes the entire catalog.
-func (m *Manager) Page(query, status string, offset, limit int) AgentPage {
-	q := strings.ToLower(strings.TrimSpace(query))
+func (m *Manager) Page(req agent.PageRequest) AgentPage {
+	status, offset, limit := req.Status, req.Offset, req.Limit
+	q := strings.ToLower(strings.TrimSpace(req.Query))
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	p := AgentPage{Status: status, Items: []core.Agent{}, Summary: AgentSummary{FailedNames: []string{}}}
@@ -105,7 +107,7 @@ func (m *Manager) Page(query, status string, offset, limit int) AgentPage {
 	var rows []*core.Agent
 	for _, a := range m.agents {
 		p.Summary.add(&a.Agent, now)
-		if (status == "" || a.Status == status) && matches(&a.Agent, q) {
+		if (req.AssignedNode == "" || a.AssignedNode == req.AssignedNode) && (status == "" || a.Status == status) && matches(&a.Agent, q) {
 			rows = append(rows, &a.Agent)
 		}
 	}
@@ -113,7 +115,7 @@ func (m *Manager) Page(query, status string, offset, limit int) AgentPage {
 	if offset >= len(rows) {
 		return p
 	}
-	slices.SortFunc(rows, func(a, b *core.Agent) int { return compareAgent(*a, *b) })
+	slices.SortFunc(rows, compareAgent)
 	for _, a := range rows[offset : offset+min(limit, len(rows)-offset)] {
 		p.Items = append(p.Items, listItem(*a))
 	}

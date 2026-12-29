@@ -56,7 +56,7 @@ func (m *Manager) List() []core.Agent {
 	for _, a := range m.agents {
 		list = append(list, listItem(a.Agent))
 	}
-	slices.SortFunc(list, compareAgent)
+	slices.SortFunc(list, func(a, b core.Agent) int { return compareAgent(&a, &b) })
 	return list
 }
 
@@ -68,7 +68,7 @@ func listItem(v core.Agent) core.Agent {
 	return snapshot(v)
 }
 
-func compareAgent(a, b core.Agent) int {
+func compareAgent(a, b *core.Agent) int {
 	if n := strings.Compare(a.Name, b.Name); n != 0 {
 		return n
 	}

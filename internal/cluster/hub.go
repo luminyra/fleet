@@ -17,6 +17,7 @@ import (
 	"github.com/luminyra/codec/json"
 	"github.com/luminyra/crew"
 	"github.com/luminyra/fleet/internal/core"
+	"github.com/luminyra/fleet/internal/domain/agent"
 	"github.com/luminyra/tide"
 )
 
@@ -31,17 +32,18 @@ var errLost = errors.New("remote process unavailable")
 
 type Hub struct {
 	http.Handler
-	crew     *crew.Hub
-	history  history
-	storage  *postgres
-	mu       sync.Mutex
-	active   map[string]*remote
-	counts   map[string]int // active processes by node, guarded by mu
-	watchers sync.Map       // command ID -> chan struct{}, independent of mu during commits
-	ids      []string
-	closed   atomic.Bool
-	cancel   context.CancelFunc
-	wg       sync.WaitGroup
+	crew      *crew.Hub
+	history   history
+	storage   *postgres
+	mu        sync.Mutex
+	active    map[string]*remote
+	admission map[string]*agent.Admission
+	counts    map[string]int // active processes by node, guarded by mu
+	watchers  sync.Map       // command ID -> chan struct{}, independent of mu during commits
+	ids       []string
+	closed    atomic.Bool
+	cancel    context.CancelFunc
+	wg        sync.WaitGroup
 }
 
 func New(tokens map[string]string) (*Hub, error) {
@@ -54,7 +56,9 @@ func newHub(startup context.Context, tokens map[string]string, storage *postgres
 	if err != nil {
 		return nil, err
 	}
+	h.admission = make(map[string]*agent.Admission, len(tokens))
 	for id := range tokens {
+		h.admission[id] = &agent.Admission{}
 		if !validID.MatchString(id) || id == "local" || id == "auto" {
 			return nil, errors.New("invalid worker ID or missing, short or duplicated worker token")
 		}
@@ -165,9 +169,42 @@ func (h *Hub) nodes(ids []string) []core.Node {
 		}
 		n.ID = id
 		n.Active = h.counts[id]
+		if !n.Shared || n.MaxRuns < 1 || n.MaxRuns > 256 {
+			n.MaxRuns = 0
+		}
+		state := *h.admission[id]
+		n.Admission = &state
 		nodes = append(nodes, n)
 	}
 	return nodes
+}
+
+// SetAdmission serializes operator changes with both automatic and pinned
+// reservations. It never revokes running or already reserved slots.
+func (h *Hub) SetAdmission(id, action string, limit int) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	state := h.admission[id]
+	if state == nil {
+		return agent.ValidationError{Msg: "unknown node"}
+	}
+	switch action {
+	case "pause":
+		state.Paused = true
+	case "resume":
+		state.Paused = false
+	case "reset":
+		state.Limit = 0
+	case "limit":
+		n := h.nodes([]string{id})[0]
+		if !n.Online || limit < 1 || limit > n.Capacity {
+			return agent.ValidationError{Msg: "invalid worker capacity limit"}
+		}
+		state.Limit = limit
+	default:
+		return agent.ErrUnknownAction
+	}
+	return nil
 }
 
 // Only dedicated shared workers may exceed the subprocess ceiling.
@@ -203,6 +240,7 @@ func (h *Hub) reserve(id string, c core.Config, emit func(core.Event)) (*remote,
 		ids = []string{c.Node}
 	}
 	for _, n := range h.nodes(ids) {
+		n.Capacity = n.Admission.EffectiveCapacity(n.Capacity)
 		if !n.Online || n.Active >= n.Capacity || !supports(n, id, c) {
 			continue
 		}
@@ -223,6 +261,7 @@ func (h *Hub) reserve(id string, c core.Config, emit func(core.Event)) (*remote,
 	p := &remote{hub: h, id: cmd.ID, node: chosen.ID, emit: emit, ready: make(chan struct{}), done: make(chan struct{}), input: make(chan instruction), seen: time.Now()}
 	h.active[p.id] = p
 	h.counts[p.node]++
+	h.admission[p.node].Starting++
 	h.wg.Go(p.watch)
 	return p, nil
 }
@@ -232,13 +271,28 @@ func (h *Hub) Start(id string, c core.Config, emit func(core.Event)) (core.Proce
 	if err != nil {
 		return nil, err
 	}
+	var failed, timedOut bool
+	defer func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		state := h.admission[p.node]
+		state.Starting--
+		if failed {
+			state.Failures++
+		}
+		if timedOut {
+			state.Timeouts++
+		}
+	}()
 	emit(core.Event{Type: "node.assigned", AssignedNode: p.node})
 	select {
 	case <-p.ready:
 		return p, nil
 	case <-p.done:
+		failed = true
 		return nil, errLost
 	case <-time.After(timeout):
+		failed, timedOut = true, true
 		p.cancel()
 		return nil, errors.New("worker startup timed out")
 	}

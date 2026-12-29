@@ -125,6 +125,12 @@ func fromDomainConfig(c agent.Config) core.Config {
 	}
 }
 
+func (m *Manager) RecordNodeAction(ctx context.Context, id, action string, result error) {
+	if m != nil && m.audit != nil {
+		m.audit.RecordOperation(ctx, "node", id, action, result)
+	}
+}
+
 // QueryAudit reads only operations recorded for this Fleet coordinator.
 func (m *Manager) QueryAudit(ctx context.Context, query agent.AuditQuery) (agent.AuditPage, error) {
 	return m.audit.Query(ctx, query)

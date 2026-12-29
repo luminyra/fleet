@@ -49,7 +49,7 @@ func (q Queries) PageAgents(req agent.PageRequest) (agent.Page, error) {
 	if err := req.Validate(); err != nil {
 		return agent.Page{}, err
 	}
-	return q.Supervisor.Page(req.Query, req.Status, req.Offset, req.Limit), nil
+	return q.Supervisor.Page(req), nil
 }
 
 // GetAgent returns the full snapshot (including events and samples) of one agent.

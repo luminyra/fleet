@@ -148,6 +148,9 @@ func run(ctx context.Context) (result error) {
 			return errors.New("job grants are only available on the coordinator")
 		}
 		node := core.Node{Shared: cfg.Runtime == "shared", Capacity: cfg.Capacity, Models: s.Models, Templates: s.Templates}
+		if node.Shared {
+			node.MaxRuns = cfg.MaxRuns
+		}
 		if os.Getenv("FLEET_BERTH_URL") != "" {
 			node.BerthBindings, err = identity.BerthBindings(dir)
 			if err != nil {
@@ -302,6 +305,7 @@ func openHub(ctx context.Context, cfg config, s *api.Server, mux *http.ServeMux)
 	if len(tokens) > 0 {
 		s.Scheduler = hub
 		s.Nodes = hub.Nodes
+		s.SetAdmission = hub.SetAdmission
 		mux.Handle("/crew/", http.StripPrefix("/crew", hub))
 	}
 	return hub, nil

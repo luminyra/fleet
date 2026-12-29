@@ -69,25 +69,33 @@ func (s *AuditTrail) CreateTables(ctx context.Context) error { return s.store.Cr
 
 // record is used within the PostgreSQL catalog transaction for definition changes.
 func (s *AuditTrail) record(ctx context.Context, id, action string, outcome wake.Outcome) error {
+	return s.recordResource(ctx, "agent", id, action, outcome)
+}
+
+func (s *AuditTrail) recordResource(ctx context.Context, kind, id, action string, outcome wake.Outcome) error {
 	actor := wake.OriginFrom(ctx).Actor
 	if actor.Kind == "" {
 		actor = wake.SystemActor("fleet")
 	}
-	_, err := s.recorder.Record(ctx, wake.Event{Stream: "fleet", Actor: actor, Action: "agent." + action, Outcome: outcome, Resource: wake.Resource{Type: "agent", ID: id}})
+	_, err := s.recorder.Record(ctx, wake.Event{Stream: "fleet", Actor: actor, Action: kind + "." + action, Outcome: outcome, Resource: wake.Resource{Type: kind, ID: id}})
 	return err
 }
 
 // RecordAction is best effort after process commands and file catalog writes:
 // these side effects cannot be rolled back if the audit store is unavailable.
 func (s *AuditTrail) RecordAction(ctx context.Context, id, action string, result error) {
+	s.RecordOperation(ctx, "agent", id, action, result)
+}
+
+func (s *AuditTrail) RecordOperation(ctx context.Context, kind, id, action string, result error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
 	outcome := wake.Success
 	if result != nil {
 		outcome = wake.Failed
 	}
-	if err := s.record(ctx, id, action, outcome); err != nil {
-		slog.ErrorContext(ctx, "Fleet action audit failed", "agent", id, "action", action)
+	if err := s.recordResource(ctx, kind, id, action, outcome); err != nil {
+		slog.ErrorContext(ctx, "Fleet action audit failed", kind, id, "action", action)
 	}
 }
 
@@ -102,7 +110,7 @@ func (s *AuditTrail) Query(ctx context.Context, f agent.AuditQuery) (agent.Audit
 		return empty, agent.ValidationError{Msg: "invalid audit pagination"}
 	}
 	switch f.Action {
-	case "", "agent.create", "agent.update", "agent.delete", "agent.import", "agent.start", "agent.stop", "agent.restart", "agent.prompt", "agent.abort":
+	case "node.pause", "node.resume", "node.limit", "node.reset", "", "agent.create", "agent.update", "agent.delete", "agent.import", "agent.start", "agent.stop", "agent.restart", "agent.prompt", "agent.abort":
 	default:
 		return empty, agent.ValidationError{Msg: "unknown audit action"}
 	}
@@ -114,7 +122,10 @@ func (s *AuditTrail) Query(ctx context.Context, f agent.AuditQuery) (agent.Audit
 	if f.Limit == 0 {
 		f.Limit = 20
 	}
-	q := wake.Query{Stream: "fleet", ResourceType: "agent", ActorID: f.ActorID, ResourceID: f.AgentID, Action: f.Action, Outcome: wake.Outcome(f.Outcome), Limit: f.Limit, Cursor: f.Cursor}
+	q := wake.Query{Stream: "fleet", ActorID: f.ActorID, ResourceID: f.AgentID, Action: f.Action, Outcome: wake.Outcome(f.Outcome), Limit: f.Limit, Cursor: f.Cursor}
+	if f.AgentID != "" {
+		q.ResourceType = "agent"
+	}
 	if err := q.Validate(); err != nil {
 		return empty, agent.ValidationError{Msg: "invalid audit filter or cursor"}
 	}
@@ -129,7 +140,13 @@ func (s *AuditTrail) Query(ctx context.Context, f agent.AuditQuery) (agent.Audit
 	}
 	out := agent.AuditPage{Storage: s.mode, Items: make([]agent.AuditEntry, 0, len(p.Events)), NextCursor: p.Next}
 	for _, r := range p.Events {
-		out.Items = append(out.Items, agent.AuditEntry{ID: r.ID, At: r.OccurredAt, ActorID: r.Actor.ID, ActorKind: string(r.Actor.Kind), AgentID: r.Resource.ID, Action: r.Action, Outcome: string(r.Outcome)})
+		row := agent.AuditEntry{ID: r.ID, At: r.OccurredAt, ActorID: r.Actor.ID, ActorKind: string(r.Actor.Kind), Action: r.Action, Outcome: string(r.Outcome)}
+		if r.Resource.Type == "node" {
+			row.NodeID = r.Resource.ID
+		} else {
+			row.AgentID = r.Resource.ID
+		}
+		out.Items = append(out.Items, row)
 	}
 	return out, nil
 }

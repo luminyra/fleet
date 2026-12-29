@@ -31,12 +31,13 @@ func (s Supervisor) List() []agent.Agent {
 	return ToDomainAgents(s.mgr().List())
 }
 
-func (s Supervisor) Page(query, status string, offset, limit int) agent.Page {
-	p := s.mgr().Page(query, status, offset, limit)
+func (s Supervisor) Page(req agent.PageRequest) agent.Page {
+	p := s.mgr().Page(req)
 	return agent.Page{
-		Status: p.Status,
-		Items:  ToDomainAgents(p.Items),
-		Total:  p.Total,
+		AssignedNode: req.AssignedNode,
+		Status:       p.Status,
+		Items:        ToDomainAgents(p.Items),
+		Total:        p.Total,
 		Summary: agent.Summary{
 			Total:               p.Summary.Total,
 			Online:              p.Summary.Online,
@@ -167,6 +168,7 @@ func ToDomainNodes(list []core.Node) []agent.Node {
 	out := make([]agent.Node, len(list))
 	for i, n := range list {
 		out[i] = agent.Node{
+			Shared: n.Shared, MaxRuns: n.MaxRuns, Admission: n.Admission,
 			BerthBindings: n.BerthBindings,
 			ID:            n.ID,
 			Online:        n.Online,
