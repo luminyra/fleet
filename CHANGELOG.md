@@ -6,6 +6,18 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-29
+
+Released as `v0.4.0`.
+
+### Added
+
+- Pause and resume worker admission, cap capacity, inspect startup counters and filter agents by assigned node. See [worker controls](docs/worker-control.md).
+
+### Changed
+
+- Reduce lease scan and in-memory transaction costs through Crew and Tide.
+
 ## [0.3.0] - 2026-12-29
 
 Released as `v0.3.0`.
