@@ -141,11 +141,12 @@ func (s *AuditTrail) Query(ctx context.Context, f agent.AuditQuery) (agent.Audit
 	out := agent.AuditPage{Storage: s.mode, Items: make([]agent.AuditEntry, 0, len(p.Events)), NextCursor: p.Next}
 	for _, r := range p.Events {
 		row := agent.AuditEntry{ID: r.ID, At: r.OccurredAt, ActorID: r.Actor.ID, ActorKind: string(r.Actor.Kind), Action: r.Action, Outcome: string(r.Outcome)}
-		if r.Resource.Type == "batch" {
+		switch r.Resource.Type {
+		case "batch":
 			row.BatchID = r.Resource.ID
-		} else if r.Resource.Type == "node" {
+		case "node":
 			row.NodeID = r.Resource.ID
-		} else {
+		default:
 			row.AgentID = r.Resource.ID
 		}
 		out.Items = append(out.Items, row)
