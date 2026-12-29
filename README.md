@@ -75,7 +75,7 @@ mkdir -p "$HOME/FleetWork"
 
 ## Crew 多机调度
 
-在 Deck 中暂停调度、调整节点容量或排查启动超时，参见[共享 Worker 调度指南](docs/worker-control.md)。
+在 Deck 中跨页批量启停 Agent、暂停调度、调整节点容量或排查启动超时，参见[共享 Worker 调度指南](docs/worker-control.md)。
 
 <p align="center"><a href="https://images.luminyra.dev/luminyra/github/fleet/demo.webp"><img src="https://images.luminyra.dev/luminyra/github/fleet/demo.webp" alt="普通智能体使用 Keel RPC，接入 Berth 后使用只读 SDK，沙箱任务在容器中执行命令。" width="840"></a></p>
 
@@ -140,7 +140,7 @@ export FLEET_WORKER_KEY_FILE="/run/secrets/fleet-worker.pem"
 - `GET /api/tasks` 支持 `agent`（精确 ID）、`status`、`limit` 和 `cursor`。它记录升级后向受管 Agent 提交的任务，以及任务结束时观察到的结果。意外重启时，未确认终态的任务显示为中断，结束时间留空。删除 Agent 后仍可按原 ID 查询。私有一次性作业仍沿用独立的 jobs API。
 - `GET /api/audit` 支持精确的 `agent`、`actor`、`action` 和 `outcome`，以及相同的分页参数。它查询 Fleet 写入的管理操作记录，不涵盖 HTTP 登录拒绝或未进入操作层的校验失败。成功提交任务与任务最终执行成功是两个独立的结果。
 - 默认每页 20 条，最多 100 条。返回 `items`；还有下一页时，使用 `nextCursor` 原样请求。读取故障返回 503。历史记录不保存提示词、回复、工具参数或访问令牌。
-- 文件模式下，任务与审计共用 Fleet 数据目录内的 `history.sqlite`，无需启动数据库服务。应将它纳入备份并监控磁盘占用。切换存储不会迁移历史。PostgreSQL 模式使用同一协调器数据库，可以读取已有的 Wake 审计事件。文件模式从升级后开始记录；两种模式都不会从旧对话回填任务。
+- 文件模式下，任务、审计、节点调度策略和批次结果共用 Fleet 数据目录内的 `history.sqlite`，无需启动数据库服务。应将它纳入备份并监控磁盘占用。切换存储不会迁移历史。PostgreSQL 模式使用同一协调器数据库，可以读取已有的 Wake 审计事件。文件模式从升级后开始记录；两种模式都不会从旧对话回填任务。
 - PostgreSQL 配置变更与审计同事务提交。进程操作和本地文件配置变更在执行后尽力写入审计，写入失败记录到服务日志。
 
 ### 配置 PostgreSQL
@@ -198,6 +198,11 @@ Deck 的 Atoll 和 Isle 页面直接访问 Atoll。它们使用当前登录者�
 | GET /api/crew | 执行器会话与最早的 200 条未完成命令，省略命令输入和输出 |
 | GET /api/tide | 执行租期、清扫间隔和本次启动以来最近 100 条已提交的状态变更 |
 | GET /api/tug | 读取最近一次 Tug 快照，最大 1 MiB。未配置时不注册，文件不可用或无效时返回 503 |
+| POST /api/batches/preview | 按本页 ID、跨页筛选或原批次失败项预览启停范围，详见[批量操作](docs/worker-control.md#跨页批量启停) |
+| POST /api/batches | 用预览令牌确认，返回 202 和批次信息 |
+| GET /api/batches | 最近 20 批启停操作 |
+| GET /api/batches/{id} | 批次详情和失败项，支持 offset 和 limit |
+| POST /api/batches/{id}/cancel | 发送 `{}`，停止后续派发 |
 | GET /api/agents | 无参数保留完整列表。传入 q、offset 或 limit 时返回 items、total（匹配数）和 summary（整个目录的运行概览）。按名称、ID 升序排列，offset 从 0 开始，limit 默认为 20，允许 1–100。q 忽略大小写，匹配名称、ID、模型、工作目录、状态、节点、模板及沙箱 ID。列表项仅含最新样本。 |
 | POST /api/agents | 传入 name、workspace、model，可选 node（省略、auto 或节点 ID）和 template |
 | GET /api/agents/{id} | 查看状态、PID、会话、事件和采样 |

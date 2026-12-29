@@ -11,9 +11,9 @@
 ## 维护一个节点
 
 1. 先暂停调度。固定到此节点的启动也会被拦截，自动调度仍可选其他可用节点。
-2. 等待启动中归零，查看实际分配的 Agent。在途请求和已有 Agent 不会自动迁移或停止。必要时勾选本页 Agent 批量停止，这会中断其任务并释放关联沙箱。
-3. 节点在线后设置较小容量上限，再恢复调度。进入 `#/fleet/agents` 选择少量 Agent 验证启动。每页最多 20 条，最多同时派发 4 次操作。停止后续派发会保留已发请求。
-4. 在节点详情查看启动失败和超时增量，确认正常后恢复默认容量。在 `#/fleet/audit` 查看节点操作及结果。审计按现有机制尽力记录，Hub 重启会清除调度设置和节点计数。
+2. 等待启动中归零，查看实际分配的 Agent。在途请求和已有 Agent 不会自动迁移或停止。必要时勾选本页 Agent 或预览该节点跨页匹配的全部可停止 Agent，核对数量后确认停止，这会中断其任务并释放关联沙箱。
+3. 节点在线后设置较小容量上限，再恢复调度。进入 `#/fleet/agents` 选择少量 Agent 验证启动。确认批次结果和实际运行状态后再扩大范围。
+4. 在节点详情查看启动失败和超时增量，确认正常后恢复默认容量。在 `#/fleet/audit` 查看节点操作及结果。审计按现有机制尽力记录。`admission.persistent=true` 时，暂停状态和限额按节点 ID 写入本地 SQLite 或 PostgreSQL，Hub 重启后恢复。写入失败时原设置继续生效。节点计数随进程重置。复用节点 ID 前请检查已有策略。
 
 ## 管理接口
 
@@ -27,6 +27,18 @@
 | `/api/nodes/{node}/reset` | `{}` | 移除限额，保留暂停状态 |
 
 `GET /api/metrics` 按节点提供 `fleet_node_available`、`fleet_node_paused`、`fleet_node_starting`、`fleet_node_start_failures_total` 和 `fleet_node_start_timeouts_total`。已上报执行上限的在线共享节点另有 `fleet_node_max_runs`。
+
+## 跨页批量启停
+
+`GET /api/info` 返回 `batches: true` 时，Deck 可将本页勾选项或跨页筛选结果交给 Hub 执行。旧版 Fleet 只支持 Deck 在当前页选取，浏览器最多同时发出 4 个请求。以下操作需要 Fleet 管理员权限。
+
+1. 向 `POST /api/batches/preview` 发送 `{"action":"start","all":true,"q":"巡检","status":"stopped"}`。停止指定节点的 Agent 可用 `{"action":"stop","all":true,"assignedNode":"worker-east"}`。也可用 `"ids":["a","b"]` 替代 `"all":true`，显式指定 1 到 100 个 ID。
+2. 核对 `total`。预览冻结当前符合条件的目标，单批上限 10,000。数量为零时不能提交。由同一操作员在 60 秒内向 `POST /api/batches` 发送 `{"token":"预览返回的令牌"}`。令牌仅可使用一次，Hub 最多保留 16 次预览。返回 202 后可关闭浏览器。收到 409 时检查队列并重新预览。
+3. 用 `GET /api/batches` 查看最近 20 批。Hub 按提交顺序逐批执行，含执行中最多 8 批，每批最多 16 个在途操作。派发前会复核目标，已编辑、重新启动或状态、分配节点已变化的目标可能返回冲突。`completed` 表示启停操作已结束，仍须查看成功和失败数。模型任务结果另见任务历史。
+4. 向 `POST /api/batches/{id}/cancel` 发送 `{}` 可停止后续派发。在途操作会继续结束，已经成功的操作不会回滚。
+5. 通过 `GET /api/batches/{id}?offset=0&limit=20` 查看失败 ID 和原因。排除故障后，单独用 `{"retryOf":"原批次 ID"}` 重新预览并确认。仅包含原批次已记录失败且当前仍可执行的目标，保留原节点限制。
+
+Hub 在接收、每完成 256 项和结束时保存批次结果。异常退出后，未完成的批次标记为 `interrupted`，恢复到最近成功写入的进度，不自动重放启停命令。未确认项可能已经执行，请先核实当前状态和审计记录。`storage_error` 表示最终结果写入失败，重启前应核实并保留现场记录。
 
 ## 排查大规模启动
 
