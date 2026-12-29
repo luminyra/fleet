@@ -1,0 +1,125 @@
+package runner
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/luminyra/fleet/internal/core"
+)
+
+func TestSharedAbort(t *testing.T) {
+	entered := make(chan struct{}, 2)
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			t.Error(err)
+			return
+		}
+		entered <- struct{}{}
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer srv.Close()
+	defer close(release)
+	t.Setenv("ANTHROPIC_API_KEY", "fixture")
+	t.Setenv("ANTHROPIC_BASE_URL", srv.URL)
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := Shared(t.TempDir(), 1, nil)
+	open := func(id string) (core.Process, chan string) {
+		done := make(chan string, 4)
+		p, err := start(id, core.Config{Model: "anthropic/test", Workspace: dir}, func(e core.Event) {
+			switch e.Type {
+			case "run.completed", "run.aborted", "run.failed":
+				done <- e.Type
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := p.Stop(); err != nil {
+				t.Error(err)
+			}
+			if err := p.Wait(); err != nil {
+				t.Error(err)
+			}
+		})
+		if p.PID() != os.Getpid() {
+			t.Fatal("unexpected subprocess")
+		}
+		if err := p.Prompt("hello"); err != nil {
+			t.Fatal(err)
+		}
+		return p, done
+	}
+	wait := func(done chan string) {
+		select {
+		case kind := <-done:
+			if kind != "run.aborted" {
+				t.Fatal(kind)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("abort timeout")
+		}
+	}
+	a, first := open("first")
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("model timeout")
+	}
+	if a.Prompt("busy") == nil {
+		t.Fatal("overlapping prompts")
+	}
+	b, second := open("second")
+	if err := b.Abort(); err != nil {
+		t.Fatal(err)
+	}
+	wait(second)
+	if err := a.Abort(); err != nil {
+		t.Fatal(err)
+	}
+	wait(first)
+	if len(entered) != 0 {
+		t.Fatal("queued prompt reached model")
+	}
+	if err := b.Prompt("retry"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("slot leaked")
+	}
+	if err := b.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	wait(second)
+	if b.Prompt("stopped") == nil {
+		t.Fatal("accepted after stop")
+	}
+}
+
+func TestSharedIsolation(t *testing.T) {
+	t.Setenv("FLEET_BERTH_URL", "https://example.org")
+	count := 0
+	start := Shared(t.TempDir(), 1, func(string, core.Config, func(core.Event)) (core.Process, error) { count++; return nil, nil })
+	for _, cfg := range []core.Config{{Template: "shell"}, {BerthMachineID: "machine_test"}} {
+		if _, err := start("test", cfg, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if count != 2 {
+		t.Fatal("isolated agents must use subprocesses")
+	}
+}

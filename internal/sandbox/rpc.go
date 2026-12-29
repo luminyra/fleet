@@ -53,6 +53,13 @@ func (s *stream) notice(kind, id, text string) {
 // The child never forwards reasoning, tool arguments, file contents or
 // upstream error bodies on the event channel.
 func (s *stream) forward(e keel.Event) {
+	if event := VisibleEvent(e); event != nil {
+		s.write(event)
+	}
+}
+
+// VisibleEvent limits both SDK paths to the same public RPC fields.
+func VisibleEvent(e keel.Event) map[string]any {
 	event := frame{"type": e.Type, "session": e.Session}
 	switch e.Type {
 	case keel.EventRunStarted, keel.EventError:
@@ -66,7 +73,7 @@ func (s *stream) forward(e keel.Event) {
 		event["usage"] = e.Usage
 		event["outcome"] = frame{"status": e.Outcome.Status}
 	default:
-		return
+		return nil
 	}
-	s.write(frame{"type": "event", "event": event})
+	return frame{"type": "event", "event": event}
 }

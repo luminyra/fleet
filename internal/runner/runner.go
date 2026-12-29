@@ -1,4 +1,4 @@
-// Package runner supervises a local keel RPC process per agent.
+// Package runner runs Keel agents in shared or isolated processes.
 package runner
 
 import (
@@ -248,16 +248,20 @@ func redactEvent(known *strings.Replacer, text string) string {
 	return credentials().Replace(known.Replace(text), func(veil.Match) string { return "[redacted]" })
 }
 
-// command keeps unbound sessions on the standard Keel CLI. Never enable
-// general MCP discovery: an untrusted workspace could configure a local
-// command. A bound session uses a fixed SDK tool set in a Fleet subprocess.
-func command(binary, home, id string, cfg core.Config, bound bool) (*exec.Cmd, time.Duration, time.Duration, error) {
+func sessionKey(id string, cfg core.Config, bound bool) string {
 	key := id + "\x00" + cfg.Workspace + "\x00" + cfg.Model
 	if bound {
 		key += "\x00" + cfg.BerthMachineID
 	}
+	return fmt.Sprintf("fleet-%x", sha256.Sum256([]byte(key)))
+}
+
+// command keeps unbound sessions on the standard Keel CLI. Never enable
+// general MCP discovery: an untrusted workspace could configure a local
+// command. A bound session uses a fixed SDK tool set in a Fleet subprocess.
+func command(binary, home, id string, cfg core.Config, bound bool) (*exec.Cmd, time.Duration, time.Duration, error) {
 	// No RPC resume: interrupted tool calls must not be replayed on restart.
-	session := fmt.Sprintf("fleet-%x", sha256.Sum256([]byte(key)))
+	session := sessionKey(id, cfg, bound)
 	if cfg.Template != "" || bound {
 		self, err := os.Executable()
 		if err != nil {

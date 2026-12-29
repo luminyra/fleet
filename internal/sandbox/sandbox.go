@@ -50,7 +50,7 @@ func runSandbox(ctx context.Context, template, ref string, in io.Reader, out io.
 	if err != nil {
 		return errors.New("invalid Atoll configuration")
 	}
-	m, err := resolve(ref)
+	m, err := Resolve(ref)
 	if err != nil {
 		return err
 	}
@@ -121,7 +121,7 @@ func RunHosted(ctx context.Context, id, ref, workspace string, in io.Reader, out
 	if !filepath.IsAbs(home) || !filepath.IsAbs(workspace) || os.Getenv("FLEET_BERTH_URL") == "" {
 		return errors.New("missing hosted session configuration")
 	}
-	m, err := resolve(ref)
+	m, err := Resolve(ref)
 	if err != nil {
 		return err
 	}

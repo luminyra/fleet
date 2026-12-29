@@ -19,7 +19,8 @@ func Provider(ref string) (model.Builtin, string) {
 	return model.GuessBuiltin(ref), ref
 }
 
-func resolve(ref string) (keel.Model, error) {
+// Resolve constructs the provider selected by an allowed Fleet model reference.
+func Resolve(ref string) (keel.Model, error) {
 	builtin, name := Provider(ref)
 	if name == "" {
 		return nil, errors.New("missing sandbox model")

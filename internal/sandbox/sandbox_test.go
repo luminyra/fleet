@@ -284,7 +284,7 @@ func TestProviders(t *testing.T) {
 	t.Setenv("OPENAI_BASE_URL", "http://127.0.0.1:1")
 	for _, ref := range []string{"openai/custom", "gpt-5", "codex-1"} {
 		t.Run(ref, func(t *testing.T) {
-			m, err := resolve(ref)
+			m, err := Resolve(ref)
 			if err != nil || m.Info().Dialect != "responses" {
 				t.Fatal(ref, err)
 			}
@@ -293,7 +293,7 @@ func TestProviders(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "")
 	for _, ref := range []string{"openai/session", "openai/", "unsupported/name"} {
 		t.Run(ref, func(t *testing.T) {
-			if _, err := resolve(ref); err == nil {
+			if _, err := Resolve(ref); err == nil {
 				t.Fatalf("%q should fail", ref)
 			}
 		})
