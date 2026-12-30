@@ -57,6 +57,23 @@ type Agent struct {
 	StartedAt *time.Time `json:"startedAt,omitempty"`
 	Events    []Event    `json:"events,omitempty"`
 	Samples   []Sample   `json:"samples,omitempty"`
+	// Desired is the state that operators last asked for: "running" or
+	// "stopped". Fleet restarts an agent that should run but does not.
+	Desired string `json:"desired,omitempty"`
+	// Recovery is set while an agent that should run does not.
+	Recovery *Recovery `json:"recovery,omitempty"`
+}
+
+// Recovery describes the next automatic start of an agent.
+type Recovery struct {
+	// State is "waiting", or "suspended" once the agent has failed too
+	// often and only an operator can start it.
+	State string `json:"state"`
+	// Reason is a stable code, such as "no_worker" or "exited".
+	Reason string `json:"reason"`
+	// Attempts counts the starts that failed or did not last, in a row.
+	Attempts int        `json:"attempts"`
+	NextAt   *time.Time `json:"nextAt,omitempty"`
 }
 
 // Node advertises a remote worker's allowed models and sandbox templates.
@@ -86,6 +103,7 @@ type Admission struct {
 }
 
 // ControlPlane describes the coordinator's leadership and write availability.
+// Epoch grows each time a coordinator takes ownership of the store.
 // Values are deliberately coarse so the response never exposes database or
 // credential details when a coordinator loses its fence.
 type ControlPlane struct {
@@ -298,6 +316,9 @@ type BatchFailure struct {
 type BatchRecord struct {
 	Batch    Batch          `json:"batch"`
 	Failures []BatchFailure `json:"failures"`
+	// Skipped is a page of the agents that a canceled or interrupted batch
+	// never reached.
+	Skipped []string `json:"skipped,omitempty"`
 }
 
 // Job is the public representation of a one-shot job.

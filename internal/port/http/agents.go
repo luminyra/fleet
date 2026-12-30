@@ -40,7 +40,7 @@ type AdminOptions struct {
 	Auth      func() AdminAuth
 	Telemetry http.Handler
 	// WriteAvailable is checked after authentication and before every mutating
-	// API call. A lost coordinator fence keeps HTTP alive while failing closed.
+	// API call, except those that only stop work this process still holds.
 	WriteAvailable func() bool
 }
 
@@ -143,7 +143,7 @@ func (h *agentsHTTP) handler() http.Handler {
 			actor = wake.UserActor(id.UserID)
 		}
 		if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodDelete {
-			if h.opts.WriteAvailable != nil && !h.opts.WriteAvailable() {
+			if h.opts.WriteAvailable != nil && !h.opts.WriteAvailable() && !stopsAgent(r) {
 				fail(w, http.StatusServiceUnavailable, "control plane unavailable")
 				return
 			}
@@ -161,6 +161,16 @@ func (h *agentsHTTP) handler() http.Handler {
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+// stopsAgent reports whether a request stops or aborts an agent.
+func stopsAgent(r *http.Request) bool {
+	rest, ok := strings.CutPrefix(r.URL.Path, "/api/agents/")
+	if !ok || r.Method != http.MethodPost {
+		return false
+	}
+	_, action, _ := strings.Cut(rest, "/")
+	return agent.ValidAction(action) && !agent.ActionRequiresHealthyCatalog(action)
 }
 
 func (h *agentsHTTP) admission(w http.ResponseWriter, r *http.Request) {

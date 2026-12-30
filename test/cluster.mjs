@@ -7,6 +7,7 @@ import { once } from "node:events";
 import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
+import { setTimeout as delay } from "node:timers/promises";
 import { client } from "./client.mjs";
 
 const secret = () => randomBytes(32).toString("hex");
@@ -132,8 +133,8 @@ try {
     FLEET_WORKERS: JSON.stringify(workers),
     FLEET_DATABASE_URL: process.env.FLEET_TEST_DATABASE_URL || "",
   };
-  async function coordinator(name) {
-    const child = launch(name, ["-listen", "127.0.0.1:0"], hubEnv);
+  async function coordinator(name, listen = "127.0.0.1:0") {
+    const child = launch(name, ["-listen", listen], hubEnv);
     const log = (await once(child.stderr, "data"))[0].toString();
     origin = log.match(/http:\/\/127.0.0.1:\d+/)?.[0];
     assert(origin, "hub did not start");
@@ -210,12 +211,24 @@ try {
   await stop(hub);
   for (const pid of [one.pid, two.pid]) assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
   if (process.env.FLEET_TEST_DATABASE_URL) {
-    // A fresh directory proves recovery came from PostgreSQL alone.
-    const second = await coordinator("restored");
+    // A fresh directory proves recovery came from PostgreSQL alone. The
+    // workers find the coordinator again at its old address.
+    const second = await coordinator("restored", new URL(origin).host);
+    const tasks = (await api("tasks")).items.length;
     const restored = await api("agents");
-    for (const id of [one.id, two.id]) {
-      assert(restored.some((a) => a.id === id && a.status === "stopped" && !a.pid));
+    for (const id of [one.id, two.id]) assert(restored.some((a) => a.id === id && a.desired === "running"));
+    const until = Date.now() + 45000;
+    let again = await api(plain);
+    while (again.status !== "running") {
+      assert(Date.now() < until, "agent was not started again: " + JSON.stringify(again.recovery));
+      await delay(200);
+      again = await api(plain);
     }
+    assert.equal(again.assignedNode, "east");
+    assert(!again.recovery && !again.events.some((e) => e.type === "run.started"));
+    const idle = await api(blocked);
+    assert(idle.status === "stopped" && idle.desired === "stopped" && !idle.recovery);
+    assert.equal((await api("tasks")).items.length, tasks);
     await stop(second);
     console.log("PostgreSQL catalog recovery with empty data directory OK");
   }

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -53,6 +54,54 @@ func config(name, dir, model string) string {
 	b, _ := json.Marshal(core.Config{Name: name, Workspace: dir, Model: model})
 	return string(b)
 }
+
+// After losing the database this process still holds its agents. Operators must
+// be able to stop them, and nothing else.
+func TestStopWithoutOwnership(t *testing.T) {
+	t.Parallel()
+	exit, aborted := make(chan error, 1), make(chan struct{}, 1)
+	s, _ := fixture(t, func(_ string, _ core.Config, emit func(core.Event)) (core.Process, error) {
+		emit(core.Event{Type: "ready", Session: "s"})
+		return &held{exit, aborted}, nil
+	})
+	var available atomic.Bool
+	available.Store(true)
+	s.WriteAvailable = available.Load
+	h := s.Handler()
+	var a core.Agent
+	if err := json.Unmarshal([]byte(call(t, h, "POST", "agents", config("held", s.Root, s.Models[0]), http.StatusCreated)), &a); err != nil {
+		t.Fatal(err)
+	}
+	path := "agents/" + a.ID
+	call(t, h, "POST", path+"/start", "", http.StatusNoContent)
+	call(t, h, "POST", path+"/prompt", `{"text":"work"}`, http.StatusNoContent)
+	available.Store(false)
+	for _, action := range []string{"start", "restart", "prompt", "stop/more", "unknown"} {
+		call(t, h, "POST", path+"/"+action, `{"text":"work"}`, http.StatusServiceUnavailable)
+	}
+	call(t, h, "DELETE", path, "", http.StatusServiceUnavailable)
+	call(t, h, "POST", "nodes/stop/pause", "{}", http.StatusServiceUnavailable)
+	call(t, h, "POST", path+"/abort", "", http.StatusNoContent)
+	<-aborted
+	call(t, h, "POST", path+"/stop", "", http.StatusNoContent)
+	if err := json.Unmarshal([]byte(call(t, h, "GET", path, "", http.StatusOK)), &a); err != nil || a.Status != "stopped" {
+		t.Fatal(a.Status, err)
+	}
+	call(t, h, "POST", path+"/stop", "", http.StatusConflict)
+}
+
+type held struct {
+	exit    chan error
+	aborted chan struct{}
+}
+
+func (p *held) PID() int                     { return 7 }
+func (p *held) Prompt(string) error          { return nil }
+func (p *held) Abort() error                 { p.aborted <- struct{}{}; return nil }
+func (p *held) Stop() error                  { p.exit <- nil; return nil }
+func (p *held) Wait() error                  { return <-p.exit }
+func (p *held) Sample() (core.Sample, error) { return core.Sample{}, http.ErrNotSupported }
+
 func TestUnavailableControlPlane(t *testing.T) {
 	t.Parallel()
 	s, _ := fixture(t, nil)

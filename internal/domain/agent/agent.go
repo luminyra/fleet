@@ -1,7 +1,10 @@
 package agent
 
 import (
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -35,6 +38,12 @@ type Config struct {
 	Name           string `json:"name"`
 	Model          string `json:"model"`
 	Workspace      string `json:"workspace"`
+}
+
+// Fingerprint identifies the definition, to detect a later edit.
+func (c Config) Fingerprint() string {
+	b, _ := json.Marshal(c) // strings only
+	return fmt.Sprintf("%x", sha256.Sum256(b))
 }
 
 // Definitions maps canonical agent IDs to persisted Configs.
@@ -85,6 +94,10 @@ type Agent struct {
 	StartedAt *time.Time `json:"startedAt,omitempty"`
 	Events    []Event    `json:"events,omitempty"`
 	Samples   []Sample   `json:"samples,omitempty"`
+	// Desired is the state that operators last asked for: running or stopped.
+	Desired string `json:"desired,omitempty"`
+	// Recovery is set while an agent that should run does not.
+	Recovery *Recovery `json:"recovery,omitempty"`
 }
 
 // Node advertises a remote worker's allowed models and sandbox templates.
@@ -114,6 +127,7 @@ type Admission struct {
 }
 
 // ControlPlane describes the coordinator's leadership and write availability.
+// Epoch grows each time a coordinator takes ownership of the store.
 // Values are deliberately coarse so the response never exposes database or
 // credential details when a coordinator loses its fence.
 type ControlPlane struct {

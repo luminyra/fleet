@@ -15,6 +15,7 @@ require (
 	github.com/luminyra/keel v0.7.1
 	github.com/luminyra/loom v0.7.1
 	github.com/luminyra/obs/telemetry v0.11.0
+	github.com/luminyra/resil v0.8.1
 	github.com/luminyra/seal v0.11.0
 	github.com/luminyra/sl v0.7.1
 	github.com/luminyra/srv v0.10.0
@@ -55,7 +56,6 @@ require (
 	github.com/luminyra/memo v0.9.4 // indirect
 	github.com/luminyra/mint v0.2.1 // indirect
 	github.com/luminyra/obs v0.1.3 // indirect
-	github.com/luminyra/resil v0.8.1 // indirect
 	github.com/luminyra/rx v0.3.3 // indirect
 	github.com/luminyra/tick v0.4.0 // indirect
 	github.com/luminyra/toll v0.5.0 // indirect

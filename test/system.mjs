@@ -95,7 +95,13 @@ try {
   await launch();
   await jobs.check(url, token);
   const agents = await api("agents");
-  assert(agents.length === 2 && agents.every((a) => a.status === "stopped" && !a.pid));
+  assert.equal(agents.length, 2);
+  // Only the agent that was running comes back, without its earlier run.
+  const back = await wait(path, (a) => a.status === "running");
+  assert(back.desired === "running" && !back.recovery && !back.events.some((e) => e.type === "run.started"));
+  const other = agents.find((a) => a.id !== id);
+  assert(other.status === "stopped" && other.desired === "stopped" && !other.pid);
+  assert.equal((await api("tasks")).items.length, 1);
   await stop();
   console.log("Fleet API → Keel → local SSE, process cleanup and persisted recovery OK");
 } catch (e) {

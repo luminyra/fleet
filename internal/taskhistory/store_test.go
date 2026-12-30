@@ -8,7 +8,9 @@ import (
 
 	"github.com/luminyra/cask"
 	"github.com/luminyra/cask/casktest"
+	"github.com/luminyra/fleet/internal/adapter/persistence"
 	"github.com/luminyra/fleet/internal/adapter/persistence/migrations"
+	"github.com/luminyra/fleet/internal/domain/agent"
 	"github.com/luminyra/fleet/internal/domain/task"
 	"github.com/luminyra/fleet/internal/taskhistory"
 	_ "modernc.org/sqlite"
@@ -41,7 +43,11 @@ func checkStore(t *testing.T, db *cask.DB) {
 	if err := migrations.Apply(ctx, db); err != nil {
 		t.Fatal(err)
 	}
-	store, err := taskhistory.Open(ctx, db)
+	owner, err := persistence.OpenControls(ctx, db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := taskhistory.Open(ctx, db, owner.Fence)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +88,7 @@ func checkStore(t *testing.T, db *cask.DB) {
 	if len(second.Items) != 1 || second.Items[0].ID != a || second.NextCursor != "" {
 		t.Fatal(second)
 	}
-	store, err = taskhistory.Open(ctx, db)
+	store, err = taskhistory.Open(ctx, db, owner.Fence)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,5 +125,42 @@ func checkStore(t *testing.T, db *cask.DB) {
 	recovered := page(task.Query{Agent: "recovery"})
 	if len(recovered.Items) != 1 || recovered.Items[0].Status != task.Aborted {
 		t.Fatal(recovered)
+	}
+
+	// Ownership moves on. The epoch grows, and the earlier owner can neither
+	// add a task nor touch one of its successor.
+	next, err := persistence.OpenControls(ctx, db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.Epoch() != owner.Epoch()+1 || next.Settled() {
+		t.Fatalf("epoch %d after %d, settled %v", next.Epoch(), owner.Epoch(), next.Settled())
+	}
+	successor, err := taskhistory.Open(ctx, db, next.Fence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	theirs, err := successor.Start(ctx, "fenced", "example", "model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Start(ctx, "fenced", "example", "model"); !errors.Is(err, agent.ErrCatalogUnavailable) {
+		t.Fatalf("stale coordinator started a task: %v", err)
+	}
+	if err := store.Finish(theirs, task.Failed); !errors.Is(err, agent.ErrCatalogUnavailable) {
+		t.Fatalf("stale coordinator finished a task: %v", err)
+	}
+	if _, err := taskhistory.Open(ctx, db, owner.Fence); !errors.Is(err, agent.ErrCatalogUnavailable) {
+		t.Fatalf("stale coordinator interrupted its successor's tasks: %v", err)
+	}
+	got, err := successor.Page(ctx, task.Query{Agent: "fenced"})
+	if err != nil || len(got.Items) != 1 || got.Items[0].Status != task.Running {
+		t.Fatal(got, err)
+	}
+	if err := errors.Join(owner.Release(ctx), next.Release(ctx)); !errors.Is(err, agent.ErrCatalogUnavailable) {
+		t.Fatalf("stale release: %v", err)
+	}
+	if last, err := persistence.OpenControls(ctx, db, nil); err != nil || !last.Settled() || last.Epoch() != next.Epoch()+1 {
+		t.Fatal("clean release was not recorded", err)
 	}
 }

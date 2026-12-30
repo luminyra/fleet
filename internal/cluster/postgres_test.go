@@ -6,10 +6,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -134,6 +137,11 @@ func TestPostgresRestart(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+	select {
+	case <-second.Lost():
+	case <-time.After(time.Second):
+		t.Fatal("the loss was not reported")
+	}
 	state := second.ControlPlane()
 	if state.Ready || state.Mode != "unavailable" || state.Reason != "lost coordinator lock" || second.WriteAvailable() {
 		t.Fatalf("unexpected state after losing ownership: %+v", state)
@@ -142,6 +150,98 @@ func TestPostgresRestart(t *testing.T) {
 	second.Handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/", nil))
 	if w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("worker traffic after losing ownership: %d", w.Code)
+	}
+}
+
+// pausable forwards connections to PostgreSQL until it is told to stall.
+type pausable struct {
+	gate sync.RWMutex // held for writing while stalled
+	mu   sync.Mutex
+	all  []net.Conn
+}
+
+func (p *pausable) serve(ln net.Listener, target string) {
+	for {
+		in, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		out, err := net.Dial("tcp", target)
+		if err != nil {
+			in.Close()
+			continue
+		}
+		p.mu.Lock()
+		p.all = append(p.all, in, out)
+		p.mu.Unlock()
+		copy := func(to, from net.Conn) {
+			defer to.Close()
+			b := make([]byte, 32<<10)
+			for {
+				n, err := from.Read(b)
+				p.gate.RLock()
+				p.gate.RUnlock()
+				if n > 0 {
+					if _, err := to.Write(b[:n]); err != nil {
+						return
+					}
+				}
+				if err != nil {
+					return
+				}
+			}
+		}
+		go copy(in, out)
+		go copy(out, in)
+	}
+}
+
+// A lock session that answers late still holds the lock. One that is gone
+// does not, whatever the pool can still reach.
+func TestPostgresSlowOwner(t *testing.T) {
+	t.Parallel()
+	dsn, err := url.Parse(testSchema(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	link := new(pausable)
+	go link.serve(ln, dsn.Host)
+	dsn.Host = ln.Addr().String()
+	h, err := NewPostgres(t.Context(), map[string]string{"east": strings.Repeat("e", 32)}, dsn.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	time.Sleep(sweepInterval)
+	link.gate.Lock()
+	time.Sleep(4 * time.Second)
+	link.gate.Unlock()
+	time.Sleep(2 * sweepInterval)
+	select {
+	case <-h.Lost():
+		t.Fatal("gave up a lock that it still held")
+	default:
+	}
+	if !h.WriteAvailable() || !h.Healthy(t.Context()) {
+		t.Fatal("did not recover from a pause")
+	}
+	link.mu.Lock()
+	for _, c := range link.all {
+		c.Close()
+	}
+	link.mu.Unlock()
+	select {
+	case <-h.Lost():
+	case <-time.After(sweepInterval + ownerPatience + 5*time.Second):
+		t.Fatal("kept a lock whose session is gone")
+	}
+	if h.WriteAvailable() || h.ControlPlane().Mode != "unavailable" {
+		t.Fatal("still accepts writes")
 	}
 }
 

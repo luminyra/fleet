@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -32,17 +33,24 @@ var errLost = errors.New("remote process unavailable")
 
 type Hub struct {
 	http.Handler
-	crew      *crew.Hub
-	history   history
-	storage   *postgres
+	crew    *crew.Hub
+	history history
+	storage *postgres
+	// mu guards the maps below and is never held during I/O: every exchange
+	// needs it.
 	mu        sync.Mutex
 	active    map[string]*remote
 	admission map[string]*agent.Admission
+	counts    map[string]int           // active and reserved processes by node
+	launching map[chan struct{}]string // nodes of commands being enqueued, by settlement
+	policyMu  sync.Mutex               // orders operator changes, across their save
 	policies  PolicyStore
-	counts    map[string]int // active processes by node, guarded by mu
-	watchers  sync.Map       // command ID -> chan struct{}, independent of mu during commits
+	watchers  sync.Map // command ID -> chan struct{}, independent of mu during commits
 	ids       []string
 	closed    atomic.Bool
+	lost      chan struct{} // closed when another coordinator may take over
+	down      chan struct{} // closed when lost or closed: nobody can report anymore
+	shut      func()        // closes down once
 	stateMu   sync.RWMutex
 	control   agent.ControlPlane
 	cancel    context.CancelFunc
@@ -55,7 +63,9 @@ func New(tokens map[string]string) (*Hub, error) {
 
 func newHub(startup context.Context, tokens map[string]string, storage *postgres) (*Hub, error) {
 	h := &Hub{active: make(map[string]*remote), counts: make(map[string]int), storage: storage,
-		control: agent.ControlPlane{Mode: "leader", Ready: true, Epoch: 1, Since: time.Now().UTC()}}
+		launching: make(map[chan struct{}]string), lost: make(chan struct{}), down: make(chan struct{}),
+		control: agent.ControlPlane{Mode: "leader", Ready: true, Since: time.Now().UTC()}}
+	h.shut = sync.OnceFunc(func() { close(h.down) })
 	identify, err := workerAuth(tokens)
 	if err != nil {
 		return nil, err
@@ -104,8 +114,8 @@ func newHub(startup context.Context, tokens map[string]string, storage *postgres
 		}
 		h.exchange(w, r, id)
 	})
-	// Keep the HTTP process reachable after a fencing failure, but stop Crew
-	// transport traffic immediately. This prevents an old coordinator from
+	// Stop Crew transport traffic as soon as ownership is lost, while local
+	// agents are still being stopped. This prevents an old coordinator from
 	// receiving or acknowledging work after another instance takes ownership.
 	h.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !h.WriteAvailable() {
@@ -134,8 +144,10 @@ func newHub(startup context.Context, tokens map[string]string, storage *postgres
 					h.control.Reason = "lost coordinator lock"
 					h.stateMu.Unlock()
 					h.closed.Store(true)
-					slog.Error("Fleet lost the PostgreSQL ownership lock; restart the control plane")
+					slog.Error("Fleet lost the PostgreSQL ownership lock")
 					_ = storage.pool.Close()
+					h.shut()
+					close(h.lost)
 					return
 				}
 				sweep, stop := context.WithTimeout(ctx, 4*time.Second)
@@ -154,10 +166,20 @@ func newHub(startup context.Context, tokens map[string]string, storage *postgres
 func (h *Hub) Close() error {
 	h.mu.Lock()
 	h.closed.Store(true)
-	for _, p := range h.active {
-		p.cancel()
-	}
+	launching := slices.Collect(maps.Keys(h.launching))
 	h.mu.Unlock()
+	for _, settled := range launching {
+		<-settled
+	}
+	h.mu.Lock()
+	active := slices.Collect(maps.Values(h.active))
+	h.mu.Unlock()
+	var wg sync.WaitGroup
+	for _, p := range active {
+		wg.Go(p.cancel)
+	}
+	wg.Wait()
+	h.shut()
 	h.cancel()
 	h.wg.Wait()
 	if h.storage != nil {
@@ -165,6 +187,11 @@ func (h *Hub) Close() error {
 	}
 	return nil
 }
+
+// Lost is closed once this process no longer owns the database. Another
+// coordinator can then start the same agents, so the owner of the local ones
+// must stop them and end the process.
+func (h *Hub) Lost() <-chan struct{} { return h.lost }
 
 // ControlPlane returns a copy of the coordinator state for read-only APIs.
 func (h *Hub) ControlPlane() agent.ControlPlane {
@@ -180,13 +207,20 @@ func (h *Hub) WriteAvailable() bool {
 	return state.Mode == "leader" && state.Ready && !h.closed.Load()
 }
 
-func (h *Hub) Nodes() []core.Node {
+func (h *Hub) Nodes() []core.Node { return h.nodes(h.ids) }
+
+// nodes reads registrations without the lock, then adds the live counts.
+func (h *Hub) nodes(ids []string) []core.Node {
+	nodes := h.registered(ids)
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.nodes(h.ids)
+	for i := range nodes {
+		h.occupy(&nodes[i])
+	}
+	return nodes
 }
 
-func (h *Hub) nodes(ids []string) []core.Node {
+func (h *Hub) registered(ids []string) []core.Node {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	nodes := make([]core.Node, 0, len(ids))
@@ -200,47 +234,63 @@ func (h *Hub) nodes(ids []string) []core.Node {
 			n = core.Node{}
 		}
 		n.ID = id
-		n.Active = h.counts[id]
 		if !n.Shared || n.MaxRuns < 1 || n.MaxRuns > 256 {
 			n.MaxRuns = 0
 		}
-		state := *h.admission[id]
-		n.Admission = &state
 		nodes = append(nodes, n)
 	}
 	return nodes
 }
 
+// occupy runs under mu.
+func (h *Hub) occupy(n *core.Node) {
+	n.Active = h.counts[n.ID]
+	state := *h.admission[n.ID]
+	n.Admission = &state
+}
+
 type PolicyStore interface {
+	// Epoch numbers the ownership of this coordinator.
+	Epoch() uint64
 	LoadPolicies(context.Context) (map[string]agent.Admission, error)
 	SavePolicy(context.Context, string, agent.Admission) error
 }
 
-// BindPolicies restores only configured nodes, before accepting reservations.
+// BindPolicies restores only configured nodes, before accepting reservations,
+// and publishes the epoch of this ownership.
 func (h *Hub) BindPolicies(ctx context.Context, store PolicyStore) error {
 	states, err := store.LoadPolicies(ctx)
 	if err != nil {
 		return err
 	}
+	h.policyMu.Lock()
+	defer h.policyMu.Unlock()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for id, state := range h.admission {
 		state.Paused, state.Limit, state.Persistent = states[id].Paused, states[id].Limit, true
 	}
 	h.policies = store
+	h.stateMu.Lock()
+	h.control.Epoch = store.Epoch()
+	h.stateMu.Unlock()
 	return nil
 }
 
-// SetAdmission serializes operator changes with both automatic and pinned
-// reservations. It never revokes running or already reserved slots.
+// SetAdmission applies an operator change once it is saved. Both automatic
+// and pinned reservations made after that follow it. It never revokes running
+// or already reserved slots.
 func (h *Hub) SetAdmission(id, action string, limit int) error {
+	h.policyMu.Lock()
+	defer h.policyMu.Unlock()
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	current := h.admission[id]
 	if current == nil {
+		h.mu.Unlock()
 		return agent.ValidationError{Msg: "unknown node"}
 	}
 	state := *current
+	h.mu.Unlock()
 	switch action {
 	case "pause":
 		state.Paused = true
@@ -249,7 +299,7 @@ func (h *Hub) SetAdmission(id, action string, limit int) error {
 	case "reset":
 		state.Limit = 0
 	case "limit":
-		n := h.nodes([]string{id})[0]
+		n := h.registered([]string{id})[0]
 		if !n.Online || limit < 1 || limit > n.Capacity {
 			return agent.ValidationError{Msg: "invalid worker capacity limit"}
 		}
@@ -262,7 +312,10 @@ func (h *Hub) SetAdmission(id, action string, limit int) error {
 			return err
 		}
 	}
-	*current = state
+	// Starts have moved the counters meanwhile.
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	current.Paused, current.Limit = state.Paused, state.Limit
 	return nil
 }
 
@@ -282,15 +335,17 @@ func supports(n core.Node, id string, c core.Config) bool {
 type launch struct {
 	ID     string
 	Config core.Config
+	// Resend tells the worker that this hub recognizes a repeated report by
+	// its Seq. Without it, a worker must not send a report twice.
+	Resend bool `json:",omitempty"`
 }
 
+// reserve takes a slot under the lock, and gives it back if the command
+// cannot be enqueued.
 func (h *Hub) reserve(id string, c core.Config, emit func(core.Event)) (*remote, error) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
 	if !h.Healthy(context.Background()) {
 		return nil, ErrUnavailable
 	}
-	var chosen core.Node
 	ids := h.ids
 	if c.Node != "auto" {
 		if _, ok := slices.BinarySearch(ids, c.Node); !ok {
@@ -298,7 +353,43 @@ func (h *Hub) reserve(id string, c core.Config, emit func(core.Event)) (*remote,
 		}
 		ids = []string{c.Node}
 	}
-	for _, n := range h.nodes(ids) {
+	nodes := h.registered(ids)
+	settled := make(chan struct{})
+	node, ok := h.claim(settled, nodes, id, c)
+	if !ok {
+		return nil, ErrUnavailable
+	}
+	c.Node = node
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd, err := h.crew.Enqueue(ctx, crew.Enqueue{Kind: kind, Executor: node, Payload: launch{ID: id, Config: c, Resend: true}})
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.launching, settled)
+	defer close(settled)
+	if err != nil {
+		h.counts[node]--
+		h.admission[node].Starting--
+		return nil, errors.New("Crew could not enqueue the agent")
+	}
+	p := &remote{hub: h, id: cmd.ID, node: node, emit: emit, ready: make(chan struct{}), done: make(chan struct{}),
+		input: make(chan instruction), turn: make(chan struct{}, 1), seen: time.Now()}
+	h.active[p.id] = p
+	h.wg.Go(p.watch)
+	return p, nil
+}
+
+// claim picks the least loaded of the registered nodes that may take the
+// agent and counts it there.
+func (h *Hub) claim(settled chan struct{}, nodes []core.Node, id string, c core.Config) (string, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed.Load() {
+		return "", false
+	}
+	var chosen core.Node
+	for _, n := range nodes {
+		h.occupy(&n)
 		n.Capacity = n.Admission.EffectiveCapacity(n.Capacity)
 		if !n.Online || n.Active >= n.Capacity || !supports(n, id, c) {
 			continue
@@ -308,21 +399,12 @@ func (h *Hub) reserve(id string, c core.Config, emit func(core.Event)) (*remote,
 		}
 	}
 	if chosen.ID == "" {
-		return nil, ErrUnavailable
+		return "", false
 	}
-	c.Node = chosen.ID
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	cmd, err := h.crew.Enqueue(ctx, crew.Enqueue{Kind: kind, Executor: chosen.ID, Payload: launch{id, c}})
-	if err != nil {
-		return nil, errors.New("Crew could not enqueue the agent")
-	}
-	p := &remote{hub: h, id: cmd.ID, node: chosen.ID, emit: emit, ready: make(chan struct{}), done: make(chan struct{}), input: make(chan instruction), seen: time.Now()}
-	h.active[p.id] = p
-	h.counts[p.node]++
-	h.admission[p.node].Starting++
-	h.wg.Go(p.watch)
-	return p, nil
+	h.counts[chosen.ID]++
+	h.admission[chosen.ID].Starting++
+	h.launching[settled] = chosen.ID
+	return chosen.ID, true
 }
 
 func (h *Hub) Start(id string, c core.Config, emit func(core.Event)) (core.Process, error) {

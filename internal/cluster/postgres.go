@@ -109,10 +109,19 @@ func (h *Hub) Healthy(ctx context.Context) bool {
 	return err == nil && owned && !h.closed.Load()
 }
 
+// ownerPatience is how long the lock session may take to answer. A new
+// coordinator waits longer than this before it starts agents by itself.
+const ownerPatience = 5 * time.Second
+
+// pingOwner reports whether this process still holds the lock. The lock
+// belongs to the session, so a slow answer on it proves ownership. After an
+// error there is no session: the driver closes a connection whose ping fails.
+// A new one could not get the lock back safely, so there is no second try.
+//
 // Only the background sweep loop uses this connection after initialization.
 // Hub.Close waits for that loop to finish before closing the connection.
 func (p *postgres) pingOwner(ctx context.Context) bool {
-	probe, stop := context.WithTimeout(ctx, 3*time.Second)
+	probe, stop := context.WithTimeout(ctx, ownerPatience)
 	defer stop()
 	return p.owner.PingContext(probe) == nil
 }

@@ -37,7 +37,10 @@ type Manager struct {
 	start        core.Start
 
 	// Shutdown excludes commands, but never blocks events from draining.
-	gate   sync.RWMutex
+	gate sync.RWMutex
+	// saveMu orders catalog edits, across their save.
+	saveMu sync.Mutex
+	// mu guards live state and is never held during I/O.
 	mu     sync.Mutex
 	closed bool
 	agents map[string]*entry
@@ -50,6 +53,25 @@ type entry struct {
 	command bool
 	process core.Process
 	done    chan struct{}
+
+	unsaved    bool           // Desired is not stored yet
+	restarts   agent.Restarts // while the agent should run
+	ready      time.Time      // when the current process became ready
+	recovering chan struct{}  // closed when the automatic start in progress ends
+}
+
+// view runs under mu.
+func (a *entry) view() core.Agent {
+	v := a.Agent
+	if a.shouldStart() {
+		v.Recovery = a.restarts.Describe()
+	}
+	return v
+}
+
+// shouldStart reports whether the agent is down although it should run.
+func (a *entry) shouldStart() bool {
+	return a.Desired == agent.DesiredRunning && a.process == nil && a.Status != agent.StatusStarting
 }
 
 func (m *Manager) List() []core.Agent {
@@ -57,7 +79,7 @@ func (m *Manager) List() []core.Agent {
 	defer m.mu.Unlock()
 	list := make([]core.Agent, 0, len(m.agents))
 	for _, a := range m.agents {
-		list = append(list, listItem(a.Agent))
+		list = append(list, listItem(a.view()))
 	}
 	slices.SortFunc(list, func(a, b core.Agent) int { return compareAgent(&a, &b) })
 	return list
@@ -95,7 +117,7 @@ func (m *Manager) Get(id string) (core.Agent, error) {
 	if a == nil {
 		return core.Agent{}, ErrNotFound
 	}
-	return snapshot(a.Agent), nil
+	return snapshot(a.view()), nil
 }
 
 func (m *Manager) Create(c core.Config) (core.Agent, error) {
@@ -103,16 +125,27 @@ func (m *Manager) Create(c core.Config) (core.Agent, error) {
 }
 
 func (m *Manager) CreateContext(ctx context.Context, c core.Config) (core.Agent, error) {
+	m.gate.RLock()
+	defer m.gate.RUnlock()
+	m.saveMu.Lock()
+	defer m.saveMu.Unlock()
+	id := rand.Text()
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.closed {
+		m.mu.Unlock()
 		return core.Agent{}, ErrConflict
 	}
-	id := rand.Text()
-	if err := m.save(ctx, id, &c); err != nil {
+	next, err := m.edited(id, &c)
+	m.mu.Unlock()
+	if err != nil {
 		return core.Agent{}, err
 	}
-	v := core.Agent{ID: id, Config: c, Status: agent.StatusStopped}
+	if err := m.save(ctx, id, &c, false, next); err != nil {
+		return core.Agent{}, err
+	}
+	v := core.Agent{ID: id, Config: c, Status: agent.StatusStopped, Desired: agent.DesiredStopped}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.agents[id] = &entry{Agent: v}
 	return v, nil
 }
@@ -135,16 +168,38 @@ func (m *Manager) DeleteContext(ctx context.Context, id string) error {
 }
 
 func (m *Manager) change(ctx context.Context, id string, c *core.Config) (core.Agent, error) {
+	m.gate.RLock()
+	defer m.gate.RUnlock()
+	m.saveMu.Lock()
+	defer m.saveMu.Unlock()
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	a := m.agents[id]
 	if a == nil {
+		m.mu.Unlock()
 		return core.Agent{}, ErrNotFound
 	}
 	if !agent.CanMutateConfig(m.closed, a.command, a.process != nil) {
+		m.mu.Unlock()
 		return core.Agent{}, ErrConflict
 	}
-	if err := m.save(ctx, id, c); err != nil {
+	next, err := m.edited(id, c)
+	if err != nil {
+		m.mu.Unlock()
+		return core.Agent{}, err
+	}
+	a.command = true
+	m.mu.Unlock()
+	err = m.save(ctx, id, c, true, next)
+	if err == nil && c == nil {
+		// A leftover row belongs to no agent, and IDs are never reused.
+		if err := m.controls.SaveDesired(ctx, id, ""); err != nil {
+			slog.Warn("Fleet could not forget the state of a deleted agent", "agent", id)
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	a.command = false
+	if err != nil {
 		return core.Agent{}, err
 	}
 	if c == nil {
@@ -152,11 +207,11 @@ func (m *Manager) change(ctx context.Context, id string, c *core.Config) (core.A
 		return core.Agent{}, nil
 	}
 	if agent.ConfigResetsHistory(toDomainConfig(a.Config), toDomainConfig(*c)) {
-		a.Agent = core.Agent{ID: id, Status: agent.StatusStopped}
+		a.Agent = core.Agent{ID: id, Status: agent.StatusStopped, Desired: a.Desired}
 	}
 	a.generation++
 	a.Config = *c
-	return snapshot(a.Agent), nil
+	return snapshot(a.view()), nil
 }
 
 // Action reserves one agent until the command has finished. Process I/O is
@@ -174,11 +229,29 @@ func (m *Manager) actionContext(ctx context.Context, id, action, text string, ex
 	defer m.gate.RUnlock()
 	m.mu.Lock()
 	a := m.agents[id]
+	if action == agent.ActionStop || action == agent.ActionRestart || expected != nil && expected.resumed {
+		// Fleet's own start must not refuse an operator's command.
+		for a != nil && a.recovering != nil {
+			settled := a.recovering
+			m.mu.Unlock()
+			select {
+			case <-settled:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			m.mu.Lock()
+			a = m.agents[id]
+		}
+	}
 	if a == nil {
 		m.mu.Unlock()
 		return ErrNotFound
 	}
-	if m.closed || a.command || expected != nil && (*expected != batchSnapshot(a) || !eligible(a, action)) {
+	if expected != nil && expected.reached(a, action) {
+		m.mu.Unlock()
+		return nil
+	}
+	if m.closed || a.command || expected != nil && (!expected.matches(a) || !eligible(a, action)) {
 		m.mu.Unlock()
 		return ErrConflict
 	}
@@ -199,11 +272,21 @@ func (m *Manager) actionContext(ctx context.Context, id, action, text string, ex
 	switch action {
 	case agent.ActionStart:
 		if p == nil {
-			return m.launch(a)
+			return m.begin(ctx, a)
 		}
 	case agent.ActionStop:
-		if p != nil {
-			return m.stop(a)
+		m.mu.Lock()
+		held := p != nil || a.Desired == agent.DesiredRunning || a.unsaved
+		m.mu.Unlock()
+		if held {
+			// Take effect first. The database may be the reason to stop.
+			m.mu.Lock()
+			changed := a.Desired != agent.DesiredStopped
+			a.Desired, a.unsaved = agent.DesiredStopped, a.unsaved || changed
+			m.mu.Unlock()
+			err := m.stop(a)
+			m.remember(ctx, a)
+			return err
 		}
 	case agent.ActionRestart:
 		if p != nil {
@@ -211,7 +294,7 @@ func (m *Manager) actionContext(ctx context.Context, id, action, text string, ex
 				return err
 			}
 		}
-		return m.launch(a)
+		return m.begin(ctx, a)
 	case agent.ActionPrompt:
 		if status == agent.StatusRunning && p != nil {
 			// Commands exclude edits. A process can still exit during the write.
@@ -253,6 +336,45 @@ func (m *Manager) actionContext(ctx context.Context, id, action, text string, ex
 	return ErrConflict
 }
 
+// begin starts an agent for an operator. Only a start that succeeds changes
+// what Fleet keeps running, so a refused request has no later effect.
+func (m *Manager) begin(ctx context.Context, a *entry) error {
+	err := m.launch(a)
+	m.mu.Lock()
+	if err != nil {
+		if a.Desired == agent.DesiredRunning {
+			a.restarts = agent.Restarts{}
+			m.postpone(a, err)
+		}
+		m.mu.Unlock()
+		return err
+	}
+	a.restarts = agent.Restarts{}
+	a.unsaved = a.unsaved || a.Desired != agent.DesiredRunning
+	a.Desired = agent.DesiredRunning
+	m.mu.Unlock()
+	m.remember(ctx, a)
+	return nil
+}
+
+// remember stores what an operator asked for. Reconcile repeats a failed
+// write: the process has already changed.
+func (m *Manager) remember(ctx context.Context, a *entry) {
+	m.mu.Lock()
+	desired, unsaved := a.Desired, a.unsaved
+	m.mu.Unlock()
+	if !unsaved {
+		return
+	}
+	if err := m.controls.SaveDesired(context.WithoutCancel(ctx), a.ID, desired); err != nil {
+		slog.Error("Fleet could not store the desired state", "agent", a.ID, "desired", desired)
+		return
+	}
+	m.mu.Lock()
+	a.unsaved = a.Desired != desired
+	m.mu.Unlock()
+}
+
 // takeTask runs under mu. Prompt, a terminal event and process exit can race.
 func (m *Manager) takeTask(a *entry) string {
 	id := a.taskID
@@ -288,6 +410,7 @@ func (m *Manager) launch(a *entry) error {
 		a.AssignedNode = "local"
 	}
 	a.Samples = nil
+	a.ready = time.Time{}
 	a.record(core.Event{Type: "process.starting"})
 	m.mu.Unlock()
 
@@ -323,6 +446,7 @@ func (m *Manager) launch(a *entry) error {
 		case "ready":
 			a.Session = e.Session
 			a.Status = agent.StatusRunning
+			a.ready = time.Now()
 		case "run.started":
 			a.Status = agent.StatusBusy
 		case "run.completed", "run.failed", "run.aborted":
@@ -375,6 +499,10 @@ func (m *Manager) watch(a *entry, p core.Process, done chan struct{}) {
 					msg = err.Error()
 				}
 				a.record(core.Event{Type: "process.failed", Text: msg})
+				if a.Desired == agent.DesiredRunning {
+					a.restarts.Exited(time.Now(), a.ready, "exited")
+					a.warnSuspended()
+				}
 			}
 			m.mu.Unlock()
 			m.endTask(id, task.Interrupted)
@@ -432,6 +560,13 @@ func (m *Manager) Close() error {
 		result = errors.Join(result, err)
 	}
 	result = errors.Join(result, m.tasks.Flush(context.Background()))
+	m.retain(context.Background())
+	if result == nil {
+		// The next coordinator may start the agents at once.
+		if err := m.controls.Release(context.Background()); err != nil {
+			slog.Warn("Fleet could not record its clean shutdown")
+		}
+	}
 	if m.localHistory != nil {
 		result = errors.Join(result, m.localHistory.Close())
 	}

@@ -6,6 +6,24 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Restart agents that should run after a coordinator restart, a lost worker or an unexpected exit, with bounded concurrency and backoff. An agent that fails 8 times in a row waits for an operator. Interrupted runs are never repeated. Agents report `desired` and `recovery`. Agents that existed before the upgrade count as stopped.
+- Continue unfinished batches after a restart, and list the agents that a canceled or interrupted batch did not reach as `skipped`.
+
+### Changed
+
+- Exit with status 1 after losing the PostgreSQL ownership lock, once local agents have stopped. Run Fleet under a supervisor that restarts it. Stop and abort stay available until then.
+- `controlPlane.epoch` grows with each ownership. Task history writes are refused once another coordinator has taken over.
+- An orderly shutdown leaves an unfinished batch to the next start instead of marking it `interrupted`.
+
+### Fixed
+
+- One failed exchange no longer ends a remote agent. Workers repeat a report within the lease, without losing or repeating events and input, and the coordinator answers 503 instead of 409 when it cannot read a command. Both sides need this version. With an older peer the previous behaviour applies.
+- An agent is not started elsewhere while a worker that is out of reach may still run it.
+- A slow database no longer blocks exchanges, reads and other operations while an agent is placed or saved.
+- A panic in a shared run on Fleet's side fails that run only. The rest of this protection comes with the next Keel release.
+
 ## [0.7.0] - 2026-12-30
 
 Released as `v0.7.0`.

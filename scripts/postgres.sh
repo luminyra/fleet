@@ -18,5 +18,6 @@ address=$(docker port "$container" 5432/tcp)
 export FLEET_TEST_DATABASE_URL="postgres://postgres:$password@$address/postgres?sslmode=disable"
 export GOWORK=off
 go test -race -count=1 -tags integration -run '^TestPostgres' ./internal/cluster
-go test -race -count=1 -tags integration -run '^TestPostgresLocal$' ./cmd/fleet
+go test -race -count=1 -tags integration -run '^TestPostgres' ./cmd/fleet
+go test -race -count=1 -tags integration -run 'Postgres' ./internal/taskhistory ./internal/adapter/persistence
 node "test/cluster.mjs"

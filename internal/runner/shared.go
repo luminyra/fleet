@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -61,7 +64,7 @@ func Shared(dir string, maxRuns int, isolated core.Start) core.Start {
 		}
 		key := sessionKey(id, c, false)
 		p := &sharedAgent{key: key, slots: slots, emit: emit, redact: v.redact, done: make(chan struct{}),
-			agent: keel.Agent{Model: v.model, Dir: c.Workspace, MaxTurns: 32, Tools: tools, Policy: hosted.Policy(),
+			agent: keel.Agent{Logger: slog.Default(), Model: v.model, Dir: c.Workspace, MaxTurns: 32, Tools: tools, Policy: hosted.Policy(),
 				System: "Use only the read-only workspace and the available tools.",
 				Store:  keel.NewFileStore(filepath.Join(dir, id, "shared"))}}
 		emit(core.Event{At: time.Now(), Type: "ready", Session: key})
@@ -117,7 +120,7 @@ func (p *sharedAgent) Prompt(text string) error {
 	p.cancel = cancel
 	p.runs.Go(func() {
 		defer cancel()
-		end := p.execute(ctx, text)
+		end := p.isolate(func() core.Event { return p.execute(ctx, text) })
 		p.mu.Lock()
 		p.cancel = nil
 		p.mu.Unlock()
@@ -125,6 +128,18 @@ func (p *sharedAgent) Prompt(text string) error {
 		p.emit(end)
 	})
 	return nil
+}
+
+// isolate fails the run if it panics here, since the process has many other
+// agents. Keel does the same for the goroutine of its own loop.
+func (p *sharedAgent) isolate(run func() core.Event) (end core.Event) {
+	defer func() {
+		if v := recover(); v != nil {
+			slog.Error("Shared agent run panicked", "session", p.key, "panic", fmt.Sprint(v), "stack", string(debug.Stack()))
+			end = core.Event{Type: "run.failed", Session: p.key, Text: "keel could not complete the run"}
+		}
+	}()
+	return run()
 }
 
 // Acquire before loading history, and release the session after every run.

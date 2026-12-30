@@ -32,13 +32,15 @@
 
 `GET /api/info` 返回 `batches: true` 时，Deck 可将本页勾选项或跨页筛选结果交给 Hub 执行。旧版 Fleet 只支持 Deck 在当前页选取，浏览器最多同时发出 4 个请求。以下操作需要 Fleet 管理员权限。
 
-1. 向 `POST /api/batches/preview` 发送 `{"action":"start","all":true,"q":"巡检","status":"stopped"}`。停止指定节点的 Agent 可用 `{"action":"stop","all":true,"assignedNode":"worker-east"}`。也可用 `"ids":["a","b"]` 替代 `"all":true`，显式指定 1 到 100 个 ID。
+1. 向 `POST /api/batches/preview` 发送 `{"action":"start","all":true,"q":"巡检","status":"stopped"}`。停止操作也包括等待自动恢复的 Agent，执行后不再自动启动。停止指定节点的 Agent 可用 `{"action":"stop","all":true,"assignedNode":"worker-east"}`。也可用 `"ids":["a","b"]` 替代 `"all":true`，显式指定 1 到 100 个 ID。
 2. 核对 `total`。预览冻结当前符合条件的目标，单批上限 10,000。数量为零时不能提交。由同一操作员在 60 秒内向 `POST /api/batches` 发送 `{"token":"预览返回的令牌"}`。令牌仅可使用一次，Hub 最多保留 16 次预览。返回 202 后可关闭浏览器。收到 409 时检查队列并重新预览。
 3. 用 `GET /api/batches` 查看最近 20 批。Hub 按提交顺序逐批执行，含执行中最多 8 批，每批最多 16 个在途操作。派发前会复核目标，已编辑、重新启动或状态、分配节点已变化的目标可能返回冲突。`completed` 表示启停操作已结束，仍须查看成功和失败数。模型任务结果另见任务历史。
 4. 向 `POST /api/batches/{id}/cancel` 发送 `{}` 可停止后续派发。在途操作会继续结束，已经成功的操作不会回滚。
 5. 通过 `GET /api/batches/{id}?offset=0&limit=20` 查看失败 ID 和原因。排除故障后，单独用 `{"retryOf":"原批次 ID"}` 重新预览并确认。仅包含原批次已记录失败且当前仍可执行的目标，保留原节点限制。
 
-Hub 在接收、每完成 256 项和结束时保存批次结果。异常退出后，未完成的批次标记为 `interrupted`，恢复到最近成功写入的进度，不自动重放启停命令。未确认项可能已经执行，请先核实当前状态和审计记录。`storage_error` 表示最终结果写入失败，重启前应核实并保留现场记录。
+Hub 接收批次时逐个保存目标，每完成 64 项和结束时保存结果。重启后，Hub 以原操作员身份继续未完成的批次。已达到目标状态的 Agent 直接计为成功，配置在提交后改过的返回 `conflict`。启动目标最多等待 Worker 重新连接 1 分钟。启停不会重放任务。
+
+已取消的批次不再继续，未派发的 Agent 列在批次详情的 `skipped` 中，分页参数与失败项相同。`interrupted` 表示批次无法继续，例如由旧版 Hub 提交。旧版批次没有逐项记录，请核实当前状态和审计记录。`storage_error` 表示最终结果写入失败，重启前应核实并保留现场记录。
 
 ## 排查大规模启动
 

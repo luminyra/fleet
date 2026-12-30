@@ -1,15 +1,20 @@
 package runner
 
 import (
+	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/luminyra/fleet/internal/core"
+	"github.com/luminyra/keel"
+	"github.com/luminyra/keel/keeltest"
 )
 
 func TestSharedAbort(t *testing.T) {
@@ -107,6 +112,41 @@ func TestSharedAbort(t *testing.T) {
 	wait(second)
 	if b.Prompt("stopped") == nil {
 		t.Fatal("accepted after stop")
+	}
+}
+
+type panicStore struct{ keel.Store }
+
+func (panicStore) Load(context.Context, string) ([]keel.Entry, error) { panic("broken") }
+
+// A panic fails one run. The process, its slots and the agent stay usable.
+func TestSharedPanic(t *testing.T) {
+	events := make(chan core.Event, 4)
+	p := &sharedAgent{key: "s", slots: make(chan struct{}, 1), emit: func(e core.Event) { events <- e }, redact: strings.NewReplacer(), done: make(chan struct{})}
+	p.agent.Model = keeltest.New(keeltest.Reply{Text: "answer"})
+	p.agent.Store = panicStore{}
+	for range 2 {
+		if err := p.Prompt("hello"); err != nil {
+			t.Fatal(err)
+		}
+		if e := <-events; e.Type != "run.failed" || strings.Contains(e.Text, "broken") {
+			t.Fatalf("%+v", e)
+		}
+	}
+	p.agent.Store = keel.NewMemoryStore()
+	if err := p.Prompt("hello"); err != nil {
+		t.Fatal(err)
+	}
+	for e := range events {
+		if e.Type == "run.completed" {
+			break
+		}
+		if e.Type == "run.failed" {
+			t.Fatalf("%+v", e)
+		}
+	}
+	if err := errors.Join(p.Stop(), p.Wait()); err != nil {
+		t.Fatal(err)
 	}
 }
 

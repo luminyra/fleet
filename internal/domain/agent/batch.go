@@ -42,7 +42,17 @@ type BatchFailure struct {
 type BatchRecord struct {
 	Batch    Batch          `json:"batch"`
 	Failures []BatchFailure `json:"failures"`
+	// Skipped lists the agents that a canceled or interrupted batch never
+	// reached.
+	Skipped []string `json:"skipped,omitempty"`
 }
+
+// BatchTarget is an agent of a confirmed batch. Config is the Fingerprint of
+// the definition that the operator saw.
+type BatchTarget struct{ AgentID, Config string }
+
+// BatchResult is the outcome for one target. An empty Code is success.
+type BatchResult = BatchFailure
 
 func (b Batch) Active() bool {
 	return b.Status == "queued" || b.Status == "running" || b.Status == "canceling"

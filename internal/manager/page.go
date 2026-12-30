@@ -108,20 +108,20 @@ func (m *Manager) Page(req agent.PageRequest) AgentPage {
 	defer m.mu.Unlock()
 	p := AgentPage{Status: status, Items: []core.Agent{}, Summary: AgentSummary{FailedNames: []string{}}}
 	now := time.Now()
-	var rows []*core.Agent
+	var rows []*entry
 	for _, a := range m.agents {
 		p.Summary.add(&a.Agent, now)
 		if inScope(&a.Agent, req.AssignedNode, status, q) {
-			rows = append(rows, &a.Agent)
+			rows = append(rows, a)
 		}
 	}
 	p.Total = len(rows)
 	if offset >= len(rows) {
 		return p
 	}
-	slices.SortFunc(rows, compareAgent)
+	slices.SortFunc(rows, func(a, b *entry) int { return compareAgent(&a.Agent, &b.Agent) })
 	for _, a := range rows[offset : offset+min(limit, len(rows)-offset)] {
-		p.Items = append(p.Items, listItem(*a))
+		p.Items = append(p.Items, listItem(a.view()))
 	}
 	return p
 }

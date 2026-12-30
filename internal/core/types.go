@@ -64,6 +64,9 @@ type Agent struct {
 	StartedAt *time.Time `json:"startedAt,omitempty"`
 	Events    []Event    `json:"events,omitempty"`
 	Samples   []Sample   `json:"samples,omitempty"`
+
+	Desired  string          `json:"desired,omitempty"`
+	Recovery *agent.Recovery `json:"recovery,omitempty"`
 }
 type Process interface {
 	PID() int

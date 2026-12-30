@@ -38,7 +38,7 @@ func testUpgradeSchema(t *testing.T, db *cask.DB) {
 	exec("CREATE TABLE fleet_worker_policy (node text PRIMARY KEY, paused boolean NOT NULL, cap integer NOT NULL CHECK (cap BETWEEN 0 AND 1024))")
 	exec("INSERT INTO fleet_worker_policy VALUES ('worker',true,7)")
 	postgres := db.Dialect().Is(cask.Postgres)
-	versions := 1
+	versions := 2
 	if postgres {
 		versions++
 		exec("CREATE TABLE fleet_agent_catalog (singleton boolean PRIMARY KEY CHECK(singleton), revision bigint NOT NULL, configs jsonb NOT NULL CHECK(jsonb_typeof(configs) = 'object'))")

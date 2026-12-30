@@ -1,12 +1,28 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/luminyra/fleet/internal/api"
 )
+
+func TestUntilLost(t *testing.T) {
+	t.Parallel()
+	lost, stopped := make(chan struct{}), 0
+	run := untilLost(lost, func() error { stopped++; return nil })
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := run(ctx); err != nil || stopped != 0 {
+		t.Fatal("an ordinary shutdown is not a loss", err)
+	}
+	close(lost)
+	if err := run(t.Context()); err == nil || stopped != 1 {
+		t.Fatalf("got %v after %d stops", err, stopped)
+	}
+}
 
 func TestWorkerPath(t *testing.T) {
 	t.Parallel()

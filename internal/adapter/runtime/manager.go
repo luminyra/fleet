@@ -123,6 +123,8 @@ func ToDomainAgent(a core.Agent) agent.Agent {
 		PID:          a.PID,
 		Session:      a.Session,
 		StartedAt:    a.StartedAt,
+		Desired:      a.Desired,
+		Recovery:     a.Recovery,
 	}
 	if len(a.Events) > 0 {
 		out.Events = make([]agent.Event, len(a.Events))

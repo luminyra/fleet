@@ -258,8 +258,25 @@ func run(ctx context.Context) (result error) {
 	// Atoll cleanup acknowledgements while the manager drains.
 	app.Add(srv.Serve("http", server), srv.Cleanup("agents", func(context.Context) error {
 		return s.Manager.Close()
-	}))
+	}), srv.Worker("recovery", s.Manager.Reconcile))
+	if hub != nil {
+		app.Add(srv.Worker("ownership", untilLost(hub.Lost(), s.Manager.Close)))
+	}
 	return app.Run(ctx)
+}
+
+// untilLost ends the process with an error when it loses the database, so
+// that its supervisor starts it again. stop comes first: the next coordinator
+// may start the agents that still run here.
+func untilLost(lost <-chan struct{}, stop func() error) func(context.Context) error {
+	return func(ctx context.Context) error {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-lost:
+			return errors.Join(errors.New("lost the PostgreSQL ownership lock"), stop())
+		}
+	}
 }
 
 // Backend tokens must never double as an operator or a worker credential.

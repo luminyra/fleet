@@ -28,6 +28,11 @@ type report struct {
 	ID       string
 	Delivery int64
 	PID      int
+	// Seq numbers the reports of one delivery from 1. A report that is sent
+	// again keeps its number, so that its events apply once and it gets the
+	// instruction that the lost answer carried. Older workers send none and
+	// never repeat a report.
+	Seq      int64        `json:",omitempty"`
 	Flush    bool         `json:",omitempty"`
 	Idle     bool         `json:",omitempty"`
 	LongPoll bool         `json:",omitempty"`
@@ -44,7 +49,14 @@ type remote struct {
 	input       chan instruction
 	err         error // published by closing done
 
+	// turn is held by the one exchange that applies events and takes input.
+	// It guards seq and reply.
+	turn  chan struct{}
+	seq   int64
+	reply *instruction // answer to seq, in case the worker asks again
+
 	mu       sync.Mutex
+	yield    chan struct{} // closed when another exchange wants the turn
 	pid      int
 	seen     time.Time
 	longPoll bool
@@ -110,6 +122,26 @@ func (h *Hub) observe(ctx context.Context, t tide.Transition) {
 	}
 }
 
+// take waits for the turn. The worker sends one report at a time, so an
+// exchange that still waits for input when the next one arrives has lost its
+// connection and must leave the input to its successor.
+func (p *remote) take(ctx context.Context) (yield <-chan struct{}, ok bool) {
+	mine := make(chan struct{})
+	p.mu.Lock()
+	if p.yield != nil {
+		close(p.yield)
+	}
+	p.yield = mine
+	p.mu.Unlock()
+	select {
+	case p.turn <- struct{}{}:
+		return mine, true
+	case <-mine:
+	case <-ctx.Done():
+	}
+	return nil, false
+}
+
 // A disconnected interactive session cannot be safely replayed. Wait for a
 // confirmed clean exit before allowing an operator's restart to proceed.
 func (p *remote) watch() {
@@ -131,61 +163,140 @@ func (p *remote) watch() {
 	defer timer.Stop()
 	check := true
 	for {
+		next := fallback
+		var unread, expired bool
 		if check {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			cmd, err := p.hub.crew.Get(ctx, kind, p.id)
 			cancel()
-			if err != nil || cmd.Finished() || cmd.State == crew.Unknown {
-				if err != nil || cmd.State != crew.Succeeded {
-					p.err = errLost
-				}
+			switch {
+			case err == nil && !cmd.Finished() && cmd.State != crew.Unknown:
+			case err == nil && cmd.State == crew.Succeeded:
 				return
+			case err == nil && cmd.State == crew.Unknown:
+				// The lease ran out without a word from the worker, which
+				// stops the process by itself within leaseTTL of its last
+				// report. Only then may the agent start elsewhere.
+				expired = true
+			case err == nil, errors.Is(err, crew.ErrNotFound):
+				p.err = errLost
+				return
+			default:
+				// A failed read says nothing about the lease. Ask again
+				// until the worker has been silent for too long.
+				unread, next = true, time.Second
 			}
 		}
 		p.mu.Lock()
-		remaining := 15*time.Second - time.Since(p.seen)
+		remaining := leaseTTL - time.Since(p.seen)
 		p.mu.Unlock()
 		if remaining <= 0 {
-			p.cancel()
+			if !expired { // keep an unknown outcome for inspection
+				p.cancel()
+			}
 			p.err = errLost
 			return
 		}
-		timer.Reset(min(fallback, remaining))
+		timer.Reset(min(next, remaining))
 		select {
+		case <-p.hub.down:
+			p.err = errLost
+			return
 		case <-wake:
 			check = true
 		case <-timer.C:
 			p.mu.Lock()
 			gap := time.Since(p.seen)
-			check = gap >= fallback && (!p.longPoll || gap >= maxIdlePoll)
+			check = unread || expired || gap >= fallback && (!p.longPoll || gap >= maxIdlePoll)
 			p.mu.Unlock()
 		}
 	}
 }
 
+// lookup returns the process of a command that this hub started on node. A
+// worker can report on a command before reserve has learned its ID, so an
+// unknown one waits for the launches in flight to that node.
+func (h *Hub) lookup(ctx context.Context, id, node string) *remote {
+	h.mu.Lock()
+	p := h.active[id]
+	var launching []chan struct{}
+	if p == nil {
+		for settled, target := range h.launching {
+			if target == node {
+				launching = append(launching, settled)
+			}
+		}
+	}
+	h.mu.Unlock()
+	for _, settled := range launching {
+		select {
+		case <-settled:
+		case <-ctx.Done():
+			return nil
+		}
+		h.mu.Lock()
+		p = h.active[id]
+		h.mu.Unlock()
+		if p != nil {
+			break
+		}
+	}
+	if p == nil || p.node != node {
+		return nil
+	}
+	return p
+}
+
+// exchange answers 404, 409 or 410 only when the worker has lost the command
+// and must stop its process. 503 means that the hub cannot tell now: the
+// worker keeps the process and repeats the report within its lease.
 func (h *Hub) exchange(w http.ResponseWriter, r *http.Request, node string) {
 	var in report
-	if (trans.JSONBody{MaxBytes: 2 << 20}).Decode(r.Body, &in) != nil || in.PID <= 0 {
+	if (trans.JSONBody{MaxBytes: 2 << 20}).Decode(r.Body, &in) != nil || in.PID <= 0 || in.Seq < 0 {
 		w.WriteHeader(400)
 		return
 	}
-	h.mu.Lock()
-	p := h.active[in.ID]
-	h.mu.Unlock()
-	if p == nil || p.node != node {
+	p := h.lookup(r.Context(), in.ID, node)
+	if p == nil {
 		w.WriteHeader(404)
 		return
 	}
 	cmd, err := h.crew.Get(r.Context(), kind, p.id)
+	if err != nil && !errors.Is(err, crew.ErrNotFound) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
 	if err != nil || cmd.State != crew.Running || cmd.Holder != node || cmd.Delivery != in.Delivery {
 		w.WriteHeader(409)
 		return
 	}
+	yield, ok := p.take(r.Context())
+	if !ok {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	status, out := p.serve(r.Context(), in, node, yield)
+	// Free the turn first: writing to a lost connection can block.
+	<-p.turn
+	w.Header().Set("Cache-Control", "no-store")
+	if status != http.StatusOK {
+		w.WriteHeader(status)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(out)
+}
+
+// serve applies one report and waits for input. The caller holds the turn.
+func (p *remote) serve(ctx context.Context, in report, node string, yield <-chan struct{}) (int, instruction) {
+	var out instruction
+	if in.Seq < p.seq {
+		return http.StatusConflict, out // a delayed copy of an answered report
+	}
 	p.mu.Lock()
 	if p.pid != 0 && p.pid != in.PID {
 		p.mu.Unlock()
-		w.WriteHeader(409)
-		return
+		return http.StatusConflict, out
 	}
 	p.seen = time.Now()
 	p.longPoll = in.Idle && in.LongPoll && !in.Flush
@@ -198,48 +309,67 @@ func (h *Hub) exchange(w http.ResponseWriter, r *http.Request, node string) {
 		close(p.ready)
 	}
 	p.mu.Unlock()
-	for _, e := range in.Events {
-		e.AssignedNode = node
-		p.emit(e)
+	if in.Seq == 0 || in.Seq > p.seq {
+		for _, e := range in.Events {
+			e.AssignedNode = node
+			p.emit(e)
+		}
+		p.seq, p.reply = in.Seq, nil
+	} else if p.reply != nil {
+		return http.StatusOK, *p.reply
 	}
-	var out instruction
-	if !in.Flush && in.NoWait && len(in.Events) > 0 {
+	if in.Flush {
+		return http.StatusOK, out
+	}
+	taken := func(v instruction) (int, instruction) {
+		if in.Seq > 0 {
+			p.reply = &v
+		}
+		return http.StatusOK, v
+	}
+	if in.NoWait && (len(in.Events) > 0 || in.Seq > 0) {
 		// Shared workers wait for output locally. Deliver any pending input
 		// now so the next event can be reported without a polling delay.
 		select {
 		case <-p.done:
-			w.WriteHeader(410)
-			return
-		case out = <-p.input:
+			return http.StatusGone, out
+		case v := <-p.input:
+			return taken(v)
 		default:
-		}
-	} else if !in.Flush {
-		// Idle shared agents have no asynchronous output. Commands still wake
-		// the poll immediately. Older workers have a six-second HTTP timeout.
-		wait := 400 * time.Millisecond
-		if in.Idle {
-			wait = 3 * time.Second
-			if in.LongPoll {
-				// Spread reconnects after a burst of simultaneous completions.
-				wait = maxIdlePoll - rand.N(time.Second)
-			}
-		}
-		select {
-		case <-p.done:
-			w.WriteHeader(410)
-			return
-		case <-r.Context().Done():
-			return
-		case out = <-p.input:
-		case <-time.After(wait):
-			if in.Idle && in.LongPoll {
-				w.Header().Set("Cache-Control", "no-store")
-				w.WriteHeader(http.StatusNoContent)
-				return
-			}
+			return http.StatusOK, out
 		}
 	}
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(out)
+	// Idle shared agents have no asynchronous output. Commands still wake
+	// the poll immediately. Older workers have a six-second HTTP timeout.
+	wait := 400 * time.Millisecond
+	if in.Idle {
+		wait = 3 * time.Second
+		if in.LongPoll {
+			// Spread reconnects after a burst of simultaneous completions.
+			wait = maxIdlePoll - rand.N(time.Second)
+		}
+	}
+	var input *instruction
+	select {
+	case <-p.done:
+		return http.StatusGone, out
+	case <-ctx.Done():
+		return http.StatusServiceUnavailable, out
+	case <-yield:
+		return http.StatusServiceUnavailable, out
+	case v := <-p.input:
+		input = &v
+	case <-time.After(wait):
+	}
+	// The worker counts its lease from this answer.
+	p.mu.Lock()
+	p.seen = time.Now()
+	p.mu.Unlock()
+	if input != nil {
+		return taken(*input)
+	}
+	if in.Idle && in.LongPoll {
+		return http.StatusNoContent, out
+	}
+	return http.StatusOK, out
 }

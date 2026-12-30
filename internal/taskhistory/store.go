@@ -17,19 +17,28 @@ import (
 // by the owner before Open.
 type Store struct {
 	db      *cask.DB
+	fence   Fence
 	mu      sync.Mutex
 	pending map[string]terminal
 }
 type terminal struct{ status, finished string }
 
-func Open(ctx context.Context, db *cask.DB) (*Store, error) {
+// Fence runs a write in a transaction that fails unless the caller still owns
+// the database.
+type Fence func(ctx context.Context, write func(context.Context) error) error
+
+func Open(ctx context.Context, db *cask.DB, fence Fence) (*Store, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	// Recovery must run on every coordinator startup, even after schema upgrades.
-	if _, err := db.Exec(ctx, "UPDATE fleet_task_runs SET status='interrupted' WHERE status='running'"); err != nil {
+	err := fence(ctx, func(ctx context.Context) error {
+		_, err := db.Exec(ctx, "UPDATE fleet_task_runs SET status='interrupted' WHERE status='running'")
+		return err
+	})
+	if err != nil {
 		return nil, err
 	}
-	return &Store{db: db, pending: make(map[string]terminal)}, nil
+	return &Store{db: db, fence: fence, pending: make(map[string]terminal)}, nil
 }
 
 // Start durably reserves the task ID before any prompt can reach the worker.
@@ -40,7 +49,10 @@ func (s *Store) Start(ctx context.Context, agent, name, model string) (string, e
 	var random [12]byte
 	rand.Read(random[:])
 	id := fmt.Sprintf("%016x-%x", now.UnixNano(), random)
-	_, err := s.db.Exec(ctx, `INSERT INTO fleet_task_runs (id,agent_id,agent_name,model,status,started_at) VALUES (@id,@agent,@name,@model,'running',@started)`, cask.Args{"id": id, "agent": agent, "name": name, "model": model, "started": now.Format(time.RFC3339Nano)})
+	err := s.fence(ctx, func(ctx context.Context) error {
+		_, err := s.db.Exec(ctx, `INSERT INTO fleet_task_runs (id,agent_id,agent_name,model,status,started_at) VALUES (@id,@agent,@name,@model,'running',@started)`, cask.Args{"id": id, "agent": agent, "name": name, "model": model, "started": now.Format(time.RFC3339Nano)})
+		return err
+	})
 	return id, err
 }
 
@@ -65,13 +77,21 @@ func (s *Store) Flush(ctx context.Context) error {
 }
 
 func (s *Store) flush(ctx context.Context) error {
-	for id, v := range s.pending {
-		if _, err := s.db.Exec(ctx, `UPDATE fleet_task_runs SET status=@status, finished_at=@finished WHERE id=@id AND status='running'`, cask.Args{"id": id, "status": v.status, "finished": v.finished}); err != nil {
-			return err
-		}
-		delete(s.pending, id)
+	if len(s.pending) == 0 {
+		return nil
 	}
-	return nil
+	err := s.fence(ctx, func(ctx context.Context) error {
+		for id, v := range s.pending {
+			if _, err := s.db.Exec(ctx, `UPDATE fleet_task_runs SET status=@status, finished_at=@finished WHERE id=@id AND status='running'`, cask.Args{"id": id, "status": v.status, "finished": v.finished}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err == nil {
+		clear(s.pending)
+	}
+	return err
 }
 
 func (s *Store) Page(ctx context.Context, q task.Query) (task.Page, error) {
