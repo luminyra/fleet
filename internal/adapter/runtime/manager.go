@@ -6,7 +6,7 @@ package runtime
 import (
 	"context"
 
-	atoll "github.com/luminyra/atoll/sdk"
+	atoll "github.com/luminyra/atoll/sdk/go"
 	"github.com/luminyra/fleet/internal/application/agents"
 	"github.com/luminyra/fleet/internal/core"
 	"github.com/luminyra/fleet/internal/domain/agent"

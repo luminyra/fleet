@@ -17,7 +17,7 @@ import (
 	"github.com/luminyra/fleet/internal/manager"
 	"github.com/luminyra/seal"
 	"github.com/luminyra/ward/authz"
-	ward "github.com/luminyra/ward/sdk"
+	ward "github.com/luminyra/ward/sdk/go"
 )
 
 func fixture(t *testing.T, start core.Start) (*api.Server, http.Handler) {

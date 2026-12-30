@@ -19,7 +19,7 @@ import (
 	"github.com/luminyra/fleet/internal/core"
 	"github.com/luminyra/seal"
 	"github.com/luminyra/trans"
-	ward "github.com/luminyra/ward/sdk"
+	ward "github.com/luminyra/ward/sdk/go"
 )
 
 // The agent home is visible to Keel. Keep the signing key outside it,

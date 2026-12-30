@@ -17,7 +17,7 @@ import (
 	"github.com/luminyra/fleet/internal/manager"
 	porthttp "github.com/luminyra/fleet/internal/port/http"
 	"github.com/luminyra/ward/authz"
-	ward "github.com/luminyra/ward/sdk"
+	ward "github.com/luminyra/ward/sdk/go"
 )
 
 // ErrNoWorker reports that no online remote worker matches placement constraints.

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	ward "github.com/luminyra/ward/sdk"
+	ward "github.com/luminyra/ward/sdk/go"
 )
 
 func TestCreateAgentWardResponses(t *testing.T) {

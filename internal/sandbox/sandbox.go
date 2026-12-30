@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	atoll "github.com/luminyra/atoll/sdk"
+	atoll "github.com/luminyra/atoll/sdk/go"
 	"github.com/luminyra/atoll/tools"
 	"github.com/luminyra/fleet/internal/berth"
 	"github.com/luminyra/fleet/internal/hosted"

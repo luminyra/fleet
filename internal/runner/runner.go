@@ -17,7 +17,7 @@ import (
 	"syscall"
 	"time"
 
-	atoll "github.com/luminyra/atoll/sdk"
+	atoll "github.com/luminyra/atoll/sdk/go"
 	"github.com/luminyra/fleet/internal/core"
 	"github.com/luminyra/fleet/internal/hosted"
 	"github.com/luminyra/fleet/internal/identity"

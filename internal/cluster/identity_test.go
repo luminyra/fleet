@@ -16,7 +16,7 @@ import (
 	"github.com/luminyra/fleet/internal/core"
 	"github.com/luminyra/fleet/internal/identity"
 	"github.com/luminyra/seal"
-	ward "github.com/luminyra/ward/sdk"
+	ward "github.com/luminyra/ward/sdk/go"
 )
 
 func TestWardWorker(t *testing.T) {

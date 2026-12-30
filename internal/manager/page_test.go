@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	atoll "github.com/luminyra/atoll/sdk"
+	atoll "github.com/luminyra/atoll/sdk/go"
 	"github.com/luminyra/fleet/internal/core"
 	"github.com/luminyra/fleet/internal/domain/agent"
 )

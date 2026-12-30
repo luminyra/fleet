@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	atoll "github.com/luminyra/atoll/sdk"
+	atoll "github.com/luminyra/atoll/sdk/go"
 	"github.com/luminyra/keel"
 	"github.com/luminyra/keel/keeltest"
 )

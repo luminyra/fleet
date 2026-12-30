@@ -34,8 +34,10 @@ github.com/jackc/puddle/v2 v2.2.3 h1:f8HoREISb3l5eO9coPgK7U3hKLhWGokOFVcThl5jrao
 github.com/jackc/puddle/v2 v2.2.3/go.mod h1:vriiEXHvEE654aYKXXjOvZM39qJ0q+azkZFrfEOc3H4=
 github.com/luminyra/amber v0.4.0 h1:JDsxPUNScud6UJrGUVLoqX5lg1+rASVGAUCWwO7AR7M=
 github.com/luminyra/amber v0.4.0/go.mod h1:Mr/HVsvpLU7dNjub/Akl16Sss0dGTCnYyDmm/DCE3W8=
-github.com/luminyra/atoll/sdk/go v0.4.0 h1:lHpJzPGjuKQE7YfmkRL5gUGoRs+eV6aDv+/Vi0Y3eGA=
-github.com/luminyra/atoll/sdk/go v0.4.0/go.mod h1:lSZSejoGirvWcyRIXPORzgUdxDWBTB2DgpgQNKjxn7Y=
+github.com/luminyra/atoll/sdk v0.1.0 h1:gP3IyMW8MH7rPSD6a9TEe4iCkoSU234acAgjVVMuubc=
+github.com/luminyra/atoll/sdk v0.1.0/go.mod h1:lSZSejoGirvWcyRIXPORzgUdxDWBTB2DgpgQNKjxn7Y=
+github.com/luminyra/atoll/sdk/go v0.1.0 h1:loew1F0sAmMTbdbrDfGq0Jo8IYdeBeiWVPL0rvBAJdQ=
+github.com/luminyra/atoll/sdk/go v0.1.0/go.mod h1:94a2+ifVpRoTtfrapcJN1hKDGQ6EFF6/3ssA7J1rKC4=
 github.com/luminyra/atoll/tools v0.1.0 h1:Z2qVA+6D4wMLfBAHJeaw5M6rY2x/NAIEOlSQt01CkwI=
 github.com/luminyra/atoll/tools v0.1.0/go.mod h1:Ks+QPa2eC5JF6vUEyGxw59MHIwFyPxAXuiIRPgb59RA=
 github.com/luminyra/cask v0.8.1 h1:NBrovac4sdJoANvXRvyQHiyw541ryVowEIKf2GwVScQ=
@@ -122,8 +124,8 @@ github.com/luminyra/ward/authz v0.3.0 h1:gqRV6B0iJcwpFTJ9BuIfusyu7BXu/xnx6ElKGLq
 github.com/luminyra/ward/authz v0.3.0/go.mod h1:gN29qwuoMfKnNseb98aMXW+OnS5oXpFN8jhpAazxYz4=
 github.com/luminyra/ward/event v0.6.0 h1:aetBbIz5Xgwd+NfmSIeobAqWEsRjl0mD8dIdUEhQ76Y=
 github.com/luminyra/ward/event v0.6.0/go.mod h1:iMOa2i7+I4+oqdLJ2d2lkdMvqgH71SFpYr7/ekTnUS8=
-github.com/luminyra/ward/sdk/go v0.15.0 h1:/Yxu8F53eEFiD6vxBSoCTEd/SMM+ENHMDqMdqpIOFHw=
-github.com/luminyra/ward/sdk/go v0.15.0/go.mod h1:QBGoDKSZjCkdEDwMsKlwbDQm88VTrZQ53LNVYl6Il84=
+github.com/luminyra/ward/sdk/go v0.1.0 h1:1vrVI9EDfch/G3yQNNUVR4zjTlg5JLbRI5i20WWRpx4=
+github.com/luminyra/ward/sdk/go v0.1.0/go.mod h1:EdA/aIjrJyVe9KdQD0L3yBcFNVqCAdxEskzafhaKf0U=
 github.com/luminyra/writ v0.5.0 h1:BjUUb9i9Uua2gddaV9ExIfABLH3DvRZ5DIEKmlWrSUE=
 github.com/luminyra/writ v0.5.0/go.mod h1:d4UYSedLwI9kLGqhvKCjm6un4wLczVr9EG0GFo0GRGY=
 github.com/mattn/go-isatty v0.0.24 h1:tGZZoVgT/KiqK1c8ocVLeDS8BSWMRd47J3Lbz7vsReI=

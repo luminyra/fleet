@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	atoll "github.com/luminyra/atoll/sdk"
+	atoll "github.com/luminyra/atoll/sdk/go"
 	"github.com/luminyra/fleet/internal/core"
 )
 

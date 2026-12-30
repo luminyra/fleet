@@ -13,7 +13,7 @@ import (
 
 	"github.com/luminyra/seal"
 	"github.com/luminyra/veto"
-	ward "github.com/luminyra/ward/sdk"
+	ward "github.com/luminyra/ward/sdk/go"
 )
 
 type static string

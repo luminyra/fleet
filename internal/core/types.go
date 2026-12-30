@@ -5,9 +5,9 @@ import (
 	"regexp"
 	"time"
 
-	atoll "github.com/luminyra/atoll/sdk"
+	atoll "github.com/luminyra/atoll/sdk/go"
 	"github.com/luminyra/fleet/internal/domain/agent"
-	ward "github.com/luminyra/ward/sdk"
+	ward "github.com/luminyra/ward/sdk/go"
 )
 
 // Node advertises a worker's allowed models and sandbox templates.

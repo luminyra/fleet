@@ -3,7 +3,7 @@ module github.com/luminyra/fleet
 go 1.27.0
 
 require (
-	github.com/luminyra/atoll/sdk/go v0.4.0
+	github.com/luminyra/atoll/sdk/go v0.1.0
 	github.com/luminyra/atoll/tools v0.1.0
 	github.com/luminyra/cask v0.8.1
 	github.com/luminyra/cask/casktest v0.1.0
@@ -25,7 +25,7 @@ require (
 	github.com/luminyra/veto v0.4.1
 	github.com/luminyra/wake v0.4.0
 	github.com/luminyra/ward/authz v0.3.0
-	github.com/luminyra/ward/sdk/go v0.15.0
+	github.com/luminyra/ward/sdk/go v0.1.0
 	github.com/luminyra/writ v0.5.0
 	go.opentelemetry.io/otel/trace v1.48.0
 	modernc.org/sqlite v1.64.0
@@ -45,6 +45,7 @@ require (
 	github.com/jackc/pgx/v5 v5.13.0 // indirect
 	github.com/jackc/puddle/v2 v2.2.3 // indirect
 	github.com/luminyra/amber v0.4.0 // indirect
+	github.com/luminyra/atoll/sdk v0.1.0 // indirect
 	github.com/luminyra/coll v0.1.2 // indirect
 	github.com/luminyra/conc v0.6.0 // indirect
 	github.com/luminyra/disc v0.6.0 // indirect

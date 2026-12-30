@@ -17,7 +17,7 @@ import (
 
 	"github.com/luminyra/fleet/internal/identity"
 	"github.com/luminyra/seal"
-	ward "github.com/luminyra/ward/sdk"
+	ward "github.com/luminyra/ward/sdk/go"
 )
 
 const (

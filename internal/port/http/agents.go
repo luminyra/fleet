@@ -22,7 +22,7 @@ import (
 	"github.com/luminyra/trans"
 	"github.com/luminyra/wake"
 	"github.com/luminyra/ward/authz"
-	ward "github.com/luminyra/ward/sdk"
+	ward "github.com/luminyra/ward/sdk/go"
 	"go.opentelemetry.io/otel/trace"
 )
 

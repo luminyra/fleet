@@ -31,7 +31,7 @@ import (
 	"github.com/luminyra/srv"
 	"github.com/luminyra/trans"
 	"github.com/luminyra/ward/authz"
-	ward "github.com/luminyra/ward/sdk"
+	ward "github.com/luminyra/ward/sdk/go"
 )
 
 func main() { srv.Main(run) }
