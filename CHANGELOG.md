@@ -24,6 +24,14 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A slow database no longer blocks exchanges, reads and other operations while an agent is placed or saved.
 - A panic in a shared run on Fleet's side fails that run only. The rest of this protection comes with the next Keel release.
 
+## [sdk 0.1.0] - 2026-12-31
+
+Released as `sdk/v0.1.0`.
+
+### Added
+
+- sdk: The first release of `github.com/luminyra/fleet/sdk`. `NewAdmin` manages agents, nodes, batches, tasks and the audit log. `NewJobs` creates, watches, awaits and cancels jobs for a backend with a jobs grant.
+
 ## [0.7.0] - 2026-12-30
 
 Released as `v0.7.0`.
