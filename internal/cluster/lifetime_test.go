@@ -15,6 +15,7 @@ import (
 // A running command must survive both the enqueue deadline and the first
 // Crew lease renewal. The event on a spontaneous exit must not get lost.
 func TestLeaseRenewal(t *testing.T) {
+	t.Parallel()
 	key := strings.Repeat("T", 32)
 	h, err := New(map[string]string{"worker": key})
 	if err != nil {
