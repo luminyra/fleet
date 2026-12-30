@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -67,8 +68,10 @@ func (c *wire) RoundTrip(r *http.Request) (*http.Response, error) {
 			return nil, errWire
 		}
 	default:
-		var code int
-		fmt.Sscan(fault, &code)
+		code, err := strconv.Atoi(fault)
+		if err != nil {
+			return nil, err
+		}
 		w.WriteHeader(code)
 	}
 	return w.Result(), nil
