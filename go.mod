@@ -3,16 +3,16 @@ module github.com/luminyra/fleet
 go 1.27.0
 
 require (
-	github.com/luminyra/atoll/sdk v0.3.0
+	github.com/luminyra/atoll/sdk v0.4.0
 	github.com/luminyra/atoll/tools v0.1.0
 	github.com/luminyra/cask v0.8.1
 	github.com/luminyra/cask/casktest v0.1.0
 	github.com/luminyra/cask/postgres v0.1.0
 	github.com/luminyra/codec v0.7.1
 	github.com/luminyra/conf v0.7.0
-	github.com/luminyra/crew v0.6.2
+	github.com/luminyra/crew v0.6.3
 	github.com/luminyra/errs v0.2.0
-	github.com/luminyra/keel v0.7.1
+	github.com/luminyra/keel v0.8.1
 	github.com/luminyra/loom v0.7.1
 	github.com/luminyra/obs/telemetry v0.11.0
 	github.com/luminyra/resil v0.8.1
@@ -25,7 +25,7 @@ require (
 	github.com/luminyra/veto v0.4.1
 	github.com/luminyra/wake v0.4.0
 	github.com/luminyra/ward/authz v0.3.0
-	github.com/luminyra/ward/sdk v0.12.0
+	github.com/luminyra/ward/sdk v0.15.0
 	github.com/luminyra/writ v0.5.0
 	go.opentelemetry.io/otel/trace v1.48.0
 	modernc.org/sqlite v1.64.0
@@ -64,7 +64,7 @@ require (
 	github.com/luminyra/trans/rpc v0.8.1 // indirect
 	github.com/luminyra/trans/sse v0.3.1 // indirect
 	github.com/luminyra/trans/ws v0.5.1 // indirect
-	github.com/luminyra/ward/api v0.10.0 // indirect
+	github.com/luminyra/ward/api v0.11.0 // indirect
 	github.com/luminyra/ward/event v0.6.0 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/ncruces/go-strftime v1.1.0 // indirect

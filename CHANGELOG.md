@@ -6,6 +6,14 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-31
+
+Released as `v0.8.0`.
+
+### Dependencies
+
+- Require `atoll/sdk v0.4.0`, `crew v0.6.3`, `keel v0.8.1`, `ward/sdk v0.15.0`.
+
 ### Added
 
 - Restart agents that should run after a coordinator restart, a lost worker or an unexpected exit, with bounded concurrency and backoff. An agent that fails 8 times in a row waits for an operator. Interrupted runs are never repeated. Agents report `desired` and `recovery`. Agents that existed before the upgrade count as stopped.
@@ -22,7 +30,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - One failed exchange no longer ends a remote agent. Workers repeat a report within the lease, without losing or repeating events and input, and the coordinator answers 503 instead of 409 when it cannot read a command. Both sides need this version. With an older peer the previous behaviour applies.
 - An agent is not started elsewhere while a worker that is out of reach may still run it.
 - A slow database no longer blocks exchanges, reads and other operations while an agent is placed or saved.
-- A panic in a shared run on Fleet's side fails that run only. The rest of this protection comes with the next Keel release.
+- A panic in a shared run on Fleet's side fails that run only. Keel v0.8.1 does the same for the runs of its sessions.
 
 ## [sdk 0.1.0] - 2026-12-31
 
