@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/luminyra/fleet/sdk"
+	"github.com/luminyra/fleet/sdk/go"
 )
 
 type exchange struct {

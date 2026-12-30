@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/luminyra/fleet/sdk"
+	"github.com/luminyra/fleet/sdk/go"
 )
 
 func TestCreateAndWait(t *testing.T) {

@@ -1,10 +1,13 @@
 # Fleet Go SDK
 
-独立模块 `github.com/luminyra/fleet/sdk`，包名 `fleet`，仅依赖 Go 1.27 标准库。
+独立模块 `github.com/luminyra/fleet/sdk/go`，包名 `fleet`，仅依赖 Go 1.27 标准库。
 
 ```sh
-go get github.com/luminyra/fleet/sdk@latest
+go get github.com/luminyra/fleet/sdk/go@v0.1.0
 ```
+
+正式发布使用目录前缀 tag `sdk/go/vX.Y.Z`。服务仓库根模块的版本和 SDK
+版本独立维护。
 
 两个客户端都接受服务根地址，保留反向代理前缀。跨机使用 HTTPS，本地也允许回环 HTTP。最后一个参数可传入自定义 `*http.Client`，传 `nil` 时超时为 30 秒。SDK 禁用重定向，每次调用接受 `context.Context`，请求上限为 64 KiB，响应上限为 16 MiB。异常 HTTP 状态可用 `errors.As` 提取 `*fleet.Error`，检查 `StatusCode` 和可选的 `Message`。
 
@@ -15,7 +18,7 @@ go get github.com/luminyra/fleet/sdk@latest
 ```go
 import (
     "context"
-    "github.com/luminyra/fleet/sdk"
+    "github.com/luminyra/fleet/sdk/go"
 )
 
 func submit(ctx context.Context, server, grant, requestKey, prompt string) (fleet.Job, bool, error) {
