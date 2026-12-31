@@ -6,6 +6,18 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-31
+
+Released as `v0.9.0`.
+
+### Security
+
+- With keel v0.9.0, agents run a shell command without approval only if it is a plain line that keel knows to read alone, and their other tools hold tighter limits. See keel's changelog. Commands that ran by themselves before, such as loops or `LANG=C ls`, may now ask.
+
+### Dependencies
+
+- Requires `keel v0.9.0`, `atoll/tools v0.2.0` and `loom v0.8.0`.
+
 ## [0.8.0] - 2026-12-31
 
 Released as `v0.8.0`.
