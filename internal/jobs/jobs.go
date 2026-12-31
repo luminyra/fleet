@@ -136,14 +136,14 @@ func (s *Service) Authenticate(bearerToken string) (grant, error) {
 }
 
 // Submit creates a new one-shot job or replays an identical idempotent request.
-func (s *Service) Submit(_ context.Context, g grant, requestKey, prompt string) (job, bool, error) {
+func (s *Service) Submit(_ context.Context, g grant, requestKey, prompt, user string) (job, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return job{}, false, domjob.ErrUnavailable
 	}
 	id := g.JobID(requestKey)
-	fp := g.Fingerprint(prompt)
+	fp := g.Fingerprint(prompt, user)
 	rec, err := s.read(id)
 	if errors.Is(err, os.ErrNotExist) {
 		if len(s.active) >= s.capacity || s.loads[g.Scope()] >= g.MaxConcurrent {
@@ -156,7 +156,7 @@ func (s *Service) Submit(_ context.Context, g grant, requestKey, prompt string) 
 		ctx, stop := context.WithTimeout(context.Background(), 15*time.Minute)
 		s.active[id] = stop
 		s.loads[g.Scope()]++
-		s.workers.Go(func() { defer stop(); s.run(ctx, id, g, prompt) })
+		s.workers.Go(func() { defer stop(); s.run(ctx, id, g, prompt, user) })
 		return rec.Job, true, nil
 	}
 	if err != nil {

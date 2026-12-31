@@ -3,6 +3,7 @@ package fleet
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -29,10 +30,25 @@ var requestKeyPattern = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
 // Create returns created=false on an idempotent replay. Use the same key and
 // prompt to recover after an ambiguous transport failure.
 func (j *Jobs) Create(ctx context.Context, requestKey, prompt string) (job Job, created bool, err error) {
+	return j.create(ctx, requestKey, prompt, nil)
+}
+
+// CreateFor is Create for one end user of the caller: Fleet names user, an
+// opaque ID, to the model gateway with every request of the job. The same key
+// for another user is a conflict. It needs a Fleet that knows the field.
+func (j *Jobs) CreateFor(ctx context.Context, user, requestKey, prompt string) (job Job, created bool, err error) {
+	if !requestKeyPattern.MatchString(user) {
+		return Job{}, false, errors.New("fleet: invalid user")
+	}
+	return j.create(ctx, requestKey, prompt, map[string]string{"user": user})
+}
+
+func (j *Jobs) create(ctx context.Context, requestKey, prompt string, extra map[string]string) (job Job, created bool, err error) {
 	if !requestKeyPattern.MatchString(requestKey) || !utf8.ValidString(prompt) || strings.TrimSpace(prompt) == "" || len(prompt) > 16<<10 || strings.ContainsRune(prompt, 0) {
 		return Job{}, false, errors.New("fleet: invalid request key or prompt")
 	}
 	body := map[string]string{"requestKey": requestKey, "prompt": prompt}
+	maps.Copy(body, extra)
 	err = j.c.do(ctx, http.MethodPost, []string{"v1", "jobs"}, nil, body, &job, http.StatusOK, &created)
 	return
 }

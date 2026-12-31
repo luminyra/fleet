@@ -6,6 +6,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `POST /v1/jobs` takes an optional `user`, the caller's opaque ID of an end user. Fleet names it to the model gateway as `X-Weir-End-User` with every request of that job, and `X-Weir-Resource: sandbox`, so that Weir counts usage by user and a `resources:<application>` budget limits each of them. It is part of the idempotency fingerprint, is not stored or logged, and needs a configured gateway address. Jobs without it behave as before.
+- sdk: `Jobs.CreateFor` submits a job for an end user.
+
 ## [0.9.0] - 2026-12-31
 
 Released as `v0.9.0`.

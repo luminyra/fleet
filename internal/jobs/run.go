@@ -49,11 +49,13 @@ func (o *outcome) emit(e core.Event) {
 	}
 }
 
-func (s *Service) run(ctx context.Context, id string, g grant, prompt string) {
+func (s *Service) run(ctx context.Context, id string, g grant, prompt, user string) {
 	o := outcome{ready: make(chan struct{}, 1), done: make(chan struct{}, 1)}
 	state := "failed"
 	if ctx.Err() == nil {
-		if p, err := s.start("job-"+id, grantConfig(g), o.emit); err == nil {
+		cfg := grantConfig(g)
+		cfg.User = user
+		if p, err := s.start("job-"+id, cfg, o.emit); err == nil {
 			state = s.execute(ctx, id, p, prompt, &o)
 		}
 	}

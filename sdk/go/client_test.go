@@ -237,6 +237,13 @@ func TestJobs(t *testing.T) {
 	if !final.Terminal() || final.Result != "ok" || late != final || stillPending {
 		t.Fatal("late cancellation")
 	}
+	_, u := serve(t, exchange{"POST /v1/jobs", `{"requestKey":"review:1","prompt":"检查","user":"usr_1"}`, 202, job})
+	if _, _, err := u.CreateFor(ctx, "usr_1", "review:1", "检查"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := u.CreateFor(ctx, "", "review:1", "检查"); err == nil {
+		t.Fatal("empty user accepted")
+	}
 	for _, status := range []string{"unknown", "failed", "cancelled"} {
 		if !(fleet.Job{Status: status}).Terminal() {
 			t.Errorf("expected terminal %s", status)

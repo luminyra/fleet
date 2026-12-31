@@ -50,11 +50,13 @@ type CreateJobCmd struct {
 	Grant      job.Grant
 	RequestKey string
 	Prompt     string
+	// User is the caller's opaque ID of the person the job is for, or empty.
+	User string
 }
 
-// Validate checks requestKey and prompt domain invariants.
+// Validate checks requestKey, prompt and user domain invariants.
 func (cmd CreateJobCmd) Validate() error {
-	return job.ValidateRequest(cmd.RequestKey, cmd.Prompt)
+	return job.ValidateRequest(cmd.RequestKey, cmd.Prompt, cmd.User)
 }
 
 // CreateJobResult carries the job state and whether a new execution was started.
@@ -71,7 +73,7 @@ func (c *Commands) CreateJob(ctx context.Context, cmd CreateJobCmd) (CreateJobRe
 type createJobHandler struct{ c *Commands }
 
 func (h createJobHandler) Handle(ctx context.Context, cmd CreateJobCmd) (CreateJobResult, error) {
-	j, created, err := h.c.Engine.Submit(ctx, cmd.Grant, cmd.RequestKey, cmd.Prompt)
+	j, created, err := h.c.Engine.Submit(ctx, cmd.Grant, cmd.RequestKey, cmd.Prompt, cmd.User)
 	if err != nil {
 		return CreateJobResult{}, err
 	}

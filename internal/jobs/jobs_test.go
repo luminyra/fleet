@@ -191,6 +191,43 @@ func TestScopeAndRetries(t *testing.T) {
 	}
 }
 
+// The ID goes to the child and into the fingerprint, never into the record.
+func TestUser(t *testing.T) {
+	t.Parallel()
+	users := make(chan string, 4)
+	fakes := runner(t, new(atomic.Int32), true)
+	cfg := config(t, func(id string, c core.Config, emit func(core.Event)) (core.Process, error) {
+		users <- c.User
+		c.User = ""
+		return fakes(id, c, emit)
+	})
+	s := open(t, cfg)
+	h := s.Handler()
+	for _, user := range []string{`""`, `" "`, `"a b"`, `"a\r\nX-Other: 1"`, `"用户"`, `1`, `["usr_1"]`, `"` + strings.Repeat("a", 129) + `"`} {
+		expect(t, call(h, "POST", "", keyA, `{"requestKey":"job-1","prompt":"x","user":`+user+`}`), 400)
+	}
+	for _, extra := range []string{`"headers":{"X-Weir-End-User":"b"}`, `"apiKey":"k"`, `"baseUrl":"http://127.0.0.1:1"`} {
+		expect(t, call(h, "POST", "", keyA, `{"requestKey":"job-1","prompt":"x","user":"usr_1",`+extra+`}`), 400)
+	}
+	named := func(user string) string {
+		return strings.Replace(submit, "{", `{"user":"`+user+`",`, 1)
+	}
+	j := expect(t, call(h, "POST", "", keyA, named("usr_1")), 202)
+	waitFor(t, h, keyA, j.ID, "succeeded")
+	if got := <-users; got != "usr_1" {
+		t.Fatalf("child got user %q", got)
+	}
+	if again := expect(t, call(h, "POST", "", keyA, named("usr_1")), 200); again.ID != j.ID {
+		t.Fatal("retry changed job ID")
+	}
+	expect(t, call(h, "POST", "", keyA, named("usr_2")), 409)
+	expect(t, call(h, "POST", "", keyA, submit), 409)
+	data, err := os.ReadFile(filepath.Join(s.dir, j.ID+".json"))
+	if err != nil || strings.Contains(string(data), "usr_1") {
+		t.Fatal("record missing or names the user")
+	}
+}
+
 func TestCancelAndCapacity(t *testing.T) {
 	t.Parallel()
 	var starts atomic.Int32

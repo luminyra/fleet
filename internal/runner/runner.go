@@ -81,6 +81,10 @@ func New(binary, dataDir string) core.Start {
 				secrets = append(secrets, v, "[redacted]")
 			}
 		}
+		// Not an argument: every user of the host can read those.
+		if cfg.Template != "" && cfg.User != "" {
+			cmd.Env = append(cmd.Env, sandbox.UserEnv+"="+cfg.User)
+		}
 		var client *atoll.Client
 		if cfg.Template != "" {
 			source, err := identity.Atoll()

@@ -47,16 +47,23 @@ func (h *jobsHTTP) create(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Key    string `json:"requestKey"`
 		Prompt string `json:"prompt"`
+		// A pointer tells an empty user, which is a caller's mistake, from none.
+		User *string `json:"user"`
 	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
-	if err != nil || !utf8.Valid(raw) || codec.Unmarshal(raw, &req) != nil {
+	if err != nil || !utf8.Valid(raw) || codec.Unmarshal(raw, &req) != nil || req.User != nil && *req.User == "" {
 		w.WriteHeader(http.StatusBadRequest)
 		return
+	}
+	user := ""
+	if req.User != nil {
+		user = *req.User
 	}
 	res, err := h.cmds.CreateJob(r.Context(), appjobs.CreateJobCmd{
 		Grant:      grant,
 		RequestKey: req.Key,
 		Prompt:     req.Prompt,
+		User:       user,
 	})
 	if err != nil {
 		writeJobError(w, err)

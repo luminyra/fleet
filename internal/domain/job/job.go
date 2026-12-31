@@ -47,9 +47,15 @@ func (g Grant) JobID(requestKey string) string {
 	return fmt.Sprintf("%x", Digest(g.Scope()+"\x00"+requestKey))
 }
 
-// Fingerprint binds the idempotency key to the effective model, template, and prompt.
-func (g Grant) Fingerprint(prompt string) string {
-	return fmt.Sprintf("%x", Digest(g.Template+"\x00"+g.Model+"\x00"+prompt))
+// Fingerprint binds the idempotency key to the effective model, template,
+// prompt and, when the request names one, user. A prompt holds no NUL, so the
+// two forms never collide.
+func (g Grant) Fingerprint(prompt, user string) string {
+	value := g.Template + "\x00" + g.Model + "\x00" + prompt
+	if user != "" {
+		value += "\x00" + user
+	}
+	return fmt.Sprintf("%x", Digest(value))
 }
 
 // Job is the public representation of a one-shot job.
@@ -139,15 +145,16 @@ func Digest(value string) [32]byte { return sha256.Sum256([]byte(value)) }
 // ValidID reports whether id is a 64-character lowercase hex job identifier.
 func ValidID(id string) bool { return validIDPattern.MatchString(id) }
 
-// ValidIdentifier reports whether s is a valid app, subject, or request key.
+// ValidIdentifier reports whether s is a valid app, subject, request key or user.
 func ValidIdentifier(s string) bool { return validIdentifierPattern.MatchString(s) }
 
 // ValidToken reports whether s meets the backend job bearer token format.
 func ValidToken(s string) bool { return validTokenPattern.MatchString(s) }
 
-// ValidateRequest validates the caller-supplied requestKey and prompt.
-func ValidateRequest(requestKey, prompt string) error {
-	if !ValidIdentifier(requestKey) ||
+// ValidateRequest validates the caller-supplied requestKey and prompt, and
+// the user when there is one.
+func ValidateRequest(requestKey, prompt, user string) error {
+	if !ValidIdentifier(requestKey) || user != "" && !ValidIdentifier(user) ||
 		!utf8.ValidString(prompt) ||
 		strings.TrimSpace(prompt) == "" ||
 		len(prompt) > MaxPromptBytes ||

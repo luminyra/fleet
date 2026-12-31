@@ -24,7 +24,7 @@ func (f *fakeEngine) Authenticate(token string) (job.Grant, error) {
 	return job.Grant{}, job.ErrUnauthenticated
 }
 
-func (f *fakeEngine) Submit(_ context.Context, g job.Grant, key, _ string) (job.Job, bool, error) {
+func (f *fakeEngine) Submit(_ context.Context, g job.Grant, key, _, _ string) (job.Job, bool, error) {
 	f.submits++
 	return job.Job{ID: g.JobID(key), Status: job.StatusStarting, Version: 1}, true, nil
 }

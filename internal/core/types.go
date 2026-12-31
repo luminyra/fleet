@@ -33,6 +33,9 @@ type Config struct {
 	Name           string `json:"name"`
 	Model          string `json:"model"`
 	Workspace      string `json:"workspace"`
+	// User is the end user a one-shot job is for, named to the model gateway.
+	// Only a job sets it. It is never read from or written to JSON.
+	User string `json:"-"`
 }
 type Sample struct {
 	Container *atoll.Stats `json:"container,omitempty"`

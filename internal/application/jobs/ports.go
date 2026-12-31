@@ -13,7 +13,7 @@ import (
 // Engine is the outbound runtime and persistence port for one-shot jobs.
 type Engine interface {
 	Authenticate(bearerToken string) (job.Grant, error)
-	Submit(ctx context.Context, grant job.Grant, requestKey, prompt string) (job.Job, bool, error)
+	Submit(ctx context.Context, grant job.Grant, requestKey, prompt, user string) (job.Job, bool, error)
 	Cancel(ctx context.Context, grant job.Grant, id string) (job.Job, bool, error)
 	Get(ctx context.Context, grant job.Grant, id string) (job.Job, error)
 	ListEvents(ctx context.Context, grant job.Grant, id string, after int) ([]job.Event, error)

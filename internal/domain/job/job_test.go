@@ -1,7 +1,9 @@
 package job_test
 
 import (
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -30,7 +32,7 @@ func TestJobInvariantsAndRefusals(t *testing.T) {
 	if !job.ValidID(id) {
 		t.Fatalf("invalid derived job id: %q", id)
 	}
-	rec := job.Record{App: g.App, Subject: g.Subject, Fingerprint: g.Fingerprint("hello"), Job: job.Job{ID: id}}
+	rec := job.Record{App: g.App, Subject: g.Subject, Fingerprint: g.Fingerprint("hello", ""), Job: job.Job{ID: id}}
 	rec.Transition(job.StatusStarting, time.Now())
 	rec.Transition(job.StatusRunning, time.Now())
 	if err := rec.Validate(id); err != nil {
@@ -43,10 +45,30 @@ func TestJobInvariantsAndRefusals(t *testing.T) {
 	if _, err := rec.SliceEvents(-1); !errors.Is(err, job.ErrInvalidInput) {
 		t.Fatalf("expected ErrInvalidInput, got %v", err)
 	}
-	if err := job.ValidateRequest("req-1", "hello"); err != nil {
+	if err := job.ValidateRequest("req-1", "hello", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := job.ValidateRequest("../bad", "hello"); !errors.Is(err, job.ErrInvalidInput) {
+	if err := job.ValidateRequest("../bad", "hello", ""); !errors.Is(err, job.ErrInvalidInput) {
 		t.Fatalf("expected ErrInvalidInput, got %v", err)
+	}
+	if err := job.ValidateRequest("req-1", "hello", "user\nX-Other: 1"); !errors.Is(err, job.ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput, got %v", err)
+	}
+}
+
+func TestFingerprint(t *testing.T) {
+	t.Parallel()
+	g := job.Grant{Model: "m", Template: "t"}
+	// Records written before jobs named a user must still match a retry.
+	if got := g.Fingerprint("hello", ""); got != fmt.Sprintf("%x", sha256.Sum256([]byte("t\x00m\x00hello"))) {
+		t.Fatal("fingerprint of a job without a user changed")
+	}
+	seen := map[string]bool{g.Fingerprint("hello", ""): true}
+	for _, user := range []string{"usr_1", "usr_2"} {
+		if fp := g.Fingerprint("hello", user); seen[fp] {
+			t.Fatal("user missing from the fingerprint")
+		} else {
+			seen[fp] = true
+		}
 	}
 }

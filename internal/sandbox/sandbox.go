@@ -50,7 +50,7 @@ func runSandbox(ctx context.Context, template, ref string, in io.Reader, out io.
 	if err != nil {
 		return errors.New("invalid Atoll configuration")
 	}
-	m, err := Resolve(ref)
+	m, err := resolve(ref, os.Getenv(UserEnv))
 	if err != nil {
 		return err
 	}

@@ -13,7 +13,7 @@ go get github.com/luminyra/fleet/sdk/go@v0.1.0
 
 ## 业务后端
 
-`NewJobs` 使用 [Fleet 单独签发的作业授权](../docs/jobs.md)。由业务后端按应用和主体取对应令牌，禁止把令牌交给浏览器。只传请求键和提示词，模型和模板由协调端决定。
+`NewJobs` 使用 [Fleet 单独签发的作业授权](../docs/jobs.md)。由业务后端按应用和主体取对应令牌，禁止把令牌交给浏览器。只传请求键和提示词，模型和模板由协调端决定。需要按终端用户计量时改用 `CreateFor`，附上用户的不透明标识。
 
 ```go
 import (
