@@ -3,7 +3,7 @@
 独立模块 `github.com/luminyra/fleet/sdk/go`，包名 `fleet`，仅依赖 Go 1.27 标准库。
 
 ```sh
-go get github.com/luminyra/fleet/sdk/go@v0.1.0
+go get github.com/luminyra/fleet/sdk/go@v0.2.0
 ```
 
 正式发布使用目录前缀 tag `sdk/go/vX.Y.Z`。服务仓库根模块的版本和 SDK
@@ -13,7 +13,7 @@ go get github.com/luminyra/fleet/sdk/go@v0.1.0
 
 ## 业务后端
 
-`NewJobs` 使用 [Fleet 单独签发的作业授权](../docs/jobs.md)。由业务后端按应用和主体取对应令牌，禁止把令牌交给浏览器。只传请求键和提示词，模型和模板由协调端决定。需要按终端用户计量时改用 `CreateFor`，附上用户的不透明标识。
+`NewJobs` 使用 [Fleet 单独签发的作业授权](../../docs/jobs.md)。由业务后端按应用和主体取对应令牌，禁止把令牌交给浏览器。只传请求键和提示词，模型和模板由协调端决定。需要按终端用户计量时改用 `CreateFor`，附上用户的不透明标识。
 
 ```go
 import (
